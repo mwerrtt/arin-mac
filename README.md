@@ -8,7 +8,7 @@ Arın is an open-source macOS disk cleanup project. This SwiftUI home preview re
 
 ![Arın'ın koyu temalı ana ekran tasarımı](docs/concepts/A2-dark.png)
 
-[Açık tema](docs/concepts/A2.png) · [Ürün planı](PLAN.md) · [Eski Sade demosu](docs/preview.png) · [MIT lisansı](LICENSE)
+[Açık tema](docs/concepts/A2.png) · [Ürün planı](PLAN.md) · [Katkı rehberi](CONTRIBUTING.md) · [Güvenlik](SECURITY.md) · [Eski Sade demosu](docs/preview.png) · [MIT lisansı](LICENSE)
 
 ## Tasarım turu
 
@@ -39,6 +39,13 @@ swift test
 open "dist/Arın.app"
 ```
 
-Derleme betiği Intel ve Apple Silicon için yerel bir uygulama paketi üretir. Arın Apple Silicon üzerinde denendi. Intel cihaz testi, dağıtım imzası ve Apple noter onayı henüz tamamlanmadı.
+Derleme betiği Intel ve Apple Silicon için App Sandbox ve Hardened Runtime açık bir uygulama paketi, `dist/Arin.zip` arşivi ve SHA-256 özeti üretir. Varsayılan imza yalnızca bu Mac'te çalışan geçici (ad-hoc) imzadır. Arın Apple Silicon üzerinde denendi. Intel cihaz testi henüz tamamlanmadı.
+
+Dağıtım için Developer ID imzası ve Apple noter onayı aynı betikle alınır. Noter profilini bir kez `xcrun notarytool store-credentials arin-notary` ile kaydedin:
+
+```sh
+ARIN_SIGN_IDENTITY="Developer ID Application: Ad Soyad (TEAMID)" \
+ARIN_NOTARY_PROFILE=arin-notary ./scripts/build-app.sh
+```
 
 Önceki Sade demosunu örnek verilerle çalıştırmak için `swift run Sade` kullanabilirsiniz.

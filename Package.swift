@@ -12,7 +12,7 @@ let package = Package(
         .executableTarget(
             name: "Arin", path: ".",
             exclude: ["Sources/Sade", "Tests", "scripts", "dist", "LICENSE", "README.md",
-                      "PLAN.md", "docs/preview.png", "docs/concepts/A.png", "docs/concepts/B.png",
+                      "PLAN.md", "SECURITY.md", "CONTRIBUTING.md", "docs/preview.png", "docs/concepts/A.png", "docs/concepts/B.png",
                       "docs/concepts/C.png", "docs/concepts/A2.png", "docs/concepts/A2-dark.png",
                       "docs/concepts/biz-settings-dark.png", "docs/concepts/menu-dark.png"],
             sources: ["Sources/Arin"],

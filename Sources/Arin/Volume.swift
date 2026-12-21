@@ -15,12 +15,17 @@ struct Volume: Equatable {
     static func home() throws -> Volume? {
         let url = FileManager.default.homeDirectoryForCurrentUser
         let info = try url.resourceValues(forKeys: [
-            .volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey
+            .volumeNameKey, .volumeTotalCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey
         ])
-        guard let total = info.volumeTotalCapacity, let available = info.volumeAvailableCapacity else {
+        // Like Finder, count purgeable space that macOS frees on demand as available.
+        guard let total = info.volumeTotalCapacity,
+              let available = info.volumeAvailableCapacityForImportantUsage
+                ?? info.volumeAvailableCapacity.map(Int64.init) else {
             return nil
         }
-        return Volume(name: info.volumeName ?? "Yerel disk", capacity: Int64(total), free: Int64(available))
+        return Volume(name: info.volumeName ?? "Yerel disk", capacity: Int64(total),
+                      free: min(available, Int64(total)))
     }
 
     var used: Int64 { capacity - free }
@@ -36,14 +41,54 @@ struct Volume: Equatable {
     }
 }
 
+// Raw values are stored in UserDefaults and must stay stable across languages.
+// Use `title` for anything shown on screen.
 enum Appearance: String, CaseIterable {
-    case system = "Sistem", light = "Açık", dark = "Koyu"
+    case system, light, dark
+    var title: String {
+        switch self {
+        case .system: "Sistem"
+        case .light: "Açık"
+        case .dark: "Koyu"
+        }
+    }
 }
 enum Motion: String, CaseIterable {
-    case off = "Kapalı", calm = "Sakin", lively = "Canlı", interactive = "Etkileşimli"
+    case off, calm, lively, interactive
+    var title: String {
+        switch self {
+        case .off: "Kapalı"
+        case .calm: "Sakin"
+        case .lively: "Canlı"
+        case .interactive: "Etkileşimli"
+        }
+    }
 }
 enum Mode: String, CaseIterable {
-    case standard = "Standart", expert = "Uzman"
+    case standard, expert
+    var title: String {
+        switch self {
+        case .standard: "Standart"
+        case .expert: "Uzman"
+        }
+    }
+}
+
+enum StoredPreferences {
+    /// Versions up to 0.0.2 stored the Turkish display names.
+    static let legacy: [String: [String: String]] = [
+        "appearance": ["Sistem": "system", "Açık": "light", "Koyu": "dark"],
+        "motion": ["Kapalı": "off", "Sakin": "calm", "Canlı": "lively", "Etkileşimli": "interactive"],
+        "mode": ["Standart": "standard", "Uzman": "expert"]
+    ]
+
+    static func migrate(_ defaults: UserDefaults = .standard) {
+        for (key, values) in legacy {
+            if let old = defaults.string(forKey: key), let new = values[old] {
+                defaults.set(new, forKey: key)
+            }
+        }
+    }
 }
 
 enum Design: String, Identifiable, CaseIterable {

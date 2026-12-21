@@ -58,7 +58,7 @@ struct Home: View {
             Text("Arın").font(.system(size: 29, weight: .bold))
             Spacer()
             Picker("Mod", selection: $mode) {
-                ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
+                ForEach(Mode.allCases, id: \.self) { Text($0.title) }
             }.labelsHidden().pickerStyle(.segmented).controlSize(.large).fixedSize()
             Button { settings = true } label: {
                 Image(systemName: "gearshape").font(.system(size: 21, weight: .medium))

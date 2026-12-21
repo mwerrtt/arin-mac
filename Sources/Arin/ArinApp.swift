@@ -6,6 +6,8 @@ struct ArinApp: App {
     @AppStorage("appearance") private var appearance = Appearance.system
     @State private var settings = false
 
+    init() { StoredPreferences.migrate() }
+
     var body: some Scene {
         Window("Arın", id: "home") {
             Home(settings: $settings)
@@ -26,7 +28,7 @@ struct ArinApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

@@ -46,7 +46,7 @@ struct Preferences: View {
                         }
                         Text("Hareket düzeyi").font(.headline)
                         Picker("Hareket düzeyi", selection: $motion) {
-                            ForEach(Motion.allCases, id: \.self) { Text($0.rawValue) }
+                            ForEach(Motion.allCases, id: \.self) { Text($0.title) }
                         }.labelsHidden().pickerStyle(.segmented)
                         Text(explanation).foregroundStyle(.secondary).frame(height: 34, alignment: .topLeading)
                         Divider()
@@ -55,7 +55,7 @@ struct Preferences: View {
                     } else {
                         Text("Tema").font(.headline)
                         Picker("Tema", selection: $appearance) {
-                            ForEach(Appearance.allCases, id: \.self) { Text($0.rawValue) }
+                            ForEach(Appearance.allCases, id: \.self) { Text($0.title) }
                         }.labelsHidden().pickerStyle(.segmented)
                         Text("Sistem seçildiğinde Arın, Mac’in açık veya koyu görünümünü izler.").foregroundStyle(.secondary)
                         Divider()
