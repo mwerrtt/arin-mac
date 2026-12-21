@@ -24,6 +24,9 @@ struct ScanEntry {
     let device: Int32
     let inode: UInt64
     let mode: mode_t
+    let owner: uid_t
+    /// BSD file flags, such as the immutable (locked) flag.
+    let flags: UInt32
     let links: Int
     let logicalSize: Int64
     let allocatedSize: Int64
@@ -50,7 +53,7 @@ struct ScanEntry {
         let time = info.st_mtimespec
         return .success(ScanEntry(
             url: url, device: info.st_dev, inode: info.st_ino, mode: info.st_mode,
-            links: Int(info.st_nlink), logicalSize: Int64(info.st_size),
+            owner: info.st_uid, flags: info.st_flags, links: Int(info.st_nlink), logicalSize: Int64(info.st_size),
             allocatedSize: Int64(info.st_blocks) * 512,
             modified: Date(timeIntervalSince1970: TimeInterval(time.tv_sec) + TimeInterval(time.tv_nsec) / 1e9)))
     }
@@ -119,23 +122,9 @@ final class ScanWalker {
 
     /// The first protecting ancestor wins. Otherwise the root's own rule applies.
     private func rootRule(_ root: ScanEntry) -> ScanRules.Directory {
-        var ancestor = URL(fileURLWithPath: "/", isDirectory: true)
-        for part in root.url.standardizedFileURL.pathComponents.dropFirst().dropLast() {
-            ancestor.append(path: part, directoryHint: .isDirectory)
-            switch rules.directory(ancestor, hasSibling: { _ in false }) {
-            case .protect, .unsupported: return rules.directory(ancestor, hasSibling: { _ in false })
-            case .skip: return .unsupported
-            case .descend, .candidate: continue
-            }
-        }
+        if let rule = rules.ancestorRule(of: root.url) { return rule }
         guard root.isDirectory else { return .descend }
-        let parent = root.url.deletingLastPathComponent()
-        return rules.directory(root.url) { name in
-            if case .success = ScanEntry.read(parent.appending(path: name, directoryHint: .notDirectory)) {
-                return true
-            }
-            return false
-        }
+        return rules.directory(root.url, hasSibling: ScanRules.siblingExists(of: root.url))
     }
 
     /// Requested roots and projects without symbolic links, duplicates or nesting.
