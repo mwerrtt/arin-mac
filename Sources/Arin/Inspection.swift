@@ -9,12 +9,14 @@ final class Inspection: ObservableObject {
     @Published private(set) var sample = false
     @Published private(set) var report: ScanReport?
     @Published private(set) var selected = Set<ScanItem.ID>()
+    private(set) var request = ScanRequest(roots: [])
     private var selectable = Set<ScanItem.ID>()
     private var reader: Task<Void, Never>?
 
     func start(_ request: ScanRequest, sample: Bool) {
         guard session == nil, sample || !request.roots.isEmpty || !request.projects.isEmpty else { return }
         reset()
+        self.request = request
         self.sample = sample
         let engine: any ScanEngine = sample ? SampleScanEngine() : FileScanEngine()
         let current = engine.start(request)
@@ -57,6 +59,7 @@ final class Inspection: ObservableObject {
         reader = nil
         if let session { Task { await session.cancel() } }
         session = nil
+        request = ScanRequest(roots: [])
         selected = []
         selectable = []
         report = nil
