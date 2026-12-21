@@ -234,7 +234,8 @@ final class ScanWalker {
         await run.begin(match.category)
         await run.record(ScanItem(id: entry.id, location: entry.url, parentID: nil, category: match.category,
                                   logicalSize: entry.logicalSize, allocatedSize: entry.allocatedSize,
-                                  modified: entry.modified, risk: match.risk, reason: match.reason))
+                                  modified: entry.modified, risk: match.risk, reason: match.reason,
+                                  fingerprint: FingerprintBuilder.single(entry)))
     }
 
     /// Measures a directory as one unit and reports it, then any protected
@@ -250,7 +251,8 @@ final class ScanWalker {
         let risk: ScanRisk = size.withheld && risk == .low ? .review : risk
         await run.record(ScanItem(id: entry.id, location: entry.url, parentID: parentID, category: category,
                                   logicalSize: size.logical, allocatedSize: size.allocated,
-                                  modified: entry.modified, risk: risk, reason: reason))
+                                  modified: entry.modified, risk: risk, reason: reason,
+                                  fingerprint: size.complete ? size.fingerprint.finish() : nil))
         for (child, childReason) in size.protected {
             try await list(child, category: .other, risk: .protected, reason: childReason,
                            root: root, parentID: entry.id)
@@ -262,6 +264,9 @@ final class ScanWalker {
         var allocated: Int64 = 0
         /// Excluded or protected content was left out of the size.
         var withheld = false
+        /// False when something inside could not be read: no fingerprint then.
+        var complete = true
+        var fingerprint = FingerprintBuilder()
         var protected: [(ScanEntry, ScanReason)] = []
     }
 
@@ -271,22 +276,32 @@ final class ScanWalker {
     /// subfolders are reported, so the size is known to be partial.
     private func measure(_ top: ScanEntry, root: ScanEntry, applyRules: Bool) async throws -> Measurement {
         var result = Measurement()
-        var stack = [top]
-        while let dir = stack.popLast() {
+        result.fingerprint.add(top, path: "")
+        var stack = [(entry: top, path: "")]
+        while let (dir, base) = stack.popLast() {
             guard visitedDirectories.insert(dir.id).inserted else { continue }
             try await run.checkpoint()
             let names: [String]
             switch Self.names(in: dir.url) {
             case let .success(list): names = list
-            case let .failure(error) where error.kind == .itemVanished: continue
+            case let .failure(error) where error.kind == .itemVanished:
+                result.complete = false
+                continue
             case let .failure(error):
+                result.complete = false
                 await run.record(ScanIssue(kind: error.kind, location: dir.url))
                 continue
             }
             for name in names {
                 let url = dir.url.appending(path: name, directoryHint: .notDirectory)
-                guard case let .success(entry) = ScanEntry.read(url),
-                      entry.device == root.device, !entry.isSymbolicLink else {
+                let path = base.isEmpty ? name : base + "/" + name
+                guard case let .success(entry) = ScanEntry.read(url) else {
+                    result.complete = false
+                    await count()
+                    continue
+                }
+                result.fingerprint.add(entry, path: path)
+                guard entry.device == root.device, !entry.isSymbolicLink else {
                     await count()
                     continue
                 }
@@ -311,7 +326,7 @@ final class ScanWalker {
                     }
                 }
                 if entry.isDirectory {
-                    stack.append(entry)
+                    stack.append((entry, path))
                 } else if countLinks(entry) {
                     result.logical += entry.logicalSize
                     result.allocated += entry.allocatedSize

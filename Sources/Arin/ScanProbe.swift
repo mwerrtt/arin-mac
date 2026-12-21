@@ -1,14 +1,19 @@
 import AppKit
 
-/// Developer check for sandbox access, started only with `--scan-probe`:
+/// Developer checks for sandbox access, started only from the command line:
 ///
 ///     "dist/Arın.app/Contents/MacOS/Arin" --scan-probe
+///     "dist/Arın.app/Contents/MacOS/Arin" --trash-probe
 ///
-/// Asks for folders in the system picker, scans them read-only and prints a
-/// summary to standard output. The summary holds counts and sizes only, never
-/// paths or file names.
+/// `--scan-probe` asks for folders in the system picker, scans them read-only and
+/// prints a summary. `--trash-probe` also moves every selectable item to the Trash
+/// and restores it, but only in a folder holding a `.arin-trash-probe` marker
+/// file, so it cannot touch real data by accident. Summaries hold counts and
+/// sizes only, never paths or file names.
 enum ScanProbe {
-    static var isRequested: Bool { CommandLine.arguments.contains("--scan-probe") }
+    static let trashMarker = ".arin-trash-probe"
+    static var isRequested: Bool { trash || CommandLine.arguments.contains("--scan-probe") }
+    static var trash: Bool { CommandLine.arguments.contains("--trash-probe") }
 
     @MainActor static func run() {
         let panel = NSOpenPanel()
@@ -23,9 +28,18 @@ enum ScanProbe {
             return
         }
         let request = ScanRequest(roots: panel.urls, discoverProjects: true)
+        let trash = self.trash
+        if trash, !panel.urls.allSatisfy({
+            FileManager.default.fileExists(atPath: $0.appending(path: trashMarker).path(percentEncoded: false))
+        }) {
+            emit("trash-probe: refused, every chosen folder needs a \(trashMarker) marker file")
+            NSApp.terminate(nil)
+            return
+        }
         Task {
             let report = await FileScanEngine().start(request).report
             emit(summary(report, roots: panel.urls.count))
+            if trash { await trashAndRestore(report, request: request) }
             NSApp.terminate(nil)
         }
     }
@@ -44,6 +58,34 @@ enum ScanProbe {
             .map { "\($0.key.rawValue) \($0.value.count)" }.sorted()
         lines.append("  issues: " + (issues.isEmpty ? "none" : issues.joined(separator: ", ")))
         return lines.joined(separator: "\n")
+    }
+
+    private static func trashAndRestore(_ report: ScanReport, request: ScanRequest) async {
+        do {
+            let selection = Set(ScanReport.countable(report.items).map(\.id))
+            let plan = try await CleanupPlanner(request: request).plan(report, selection: selection)
+            let session = CleanupSession(plan: plan, request: request, mode: .moveToTrash)
+            var events = 0
+            for await _ in session.events { events += 1 }
+            let result = await session.result
+            let skipped = Dictionary(grouping: plan.skipped + result.skipped, by: \.reason)
+                .map { "\($0.key.rawValue) \($0.value.count)" }.sorted()
+            emit("trash-probe: planned \(plan.entries.count), moved \(result.trashed.count) " +
+                 "(\(Volume.format(result.moved.logicalSize))), failed \(result.failed.count), events \(events), " +
+                 "skipped: \(skipped.isEmpty ? "none" : skipped.joined(separator: ", "))")
+            let restore = await TrashRestorer().restore(result.trashed) { _ in RestoreDecision(choice: .keepBoth) }
+            let statuses = Dictionary(grouping: restore.outcomes) { outcome -> String in
+                switch outcome.status {
+                case .restored: "restored"
+                case .restoredAsCopy: "restoredAsCopy"
+                case let .skipped(reason): "skipped-\(reason.rawValue)"
+                case let .failed(failure): "failed-\(failure.rawValue)"
+                }
+            }.map { "\($0.key) \($0.value.count)" }.sorted()
+            emit("trash-probe: restore " + (statuses.isEmpty ? "nothing" : statuses.joined(separator: ", ")))
+        } catch {
+            emit("trash-probe: plan failed \(error)")
+        }
     }
 
     private static func emit(_ text: String) {
