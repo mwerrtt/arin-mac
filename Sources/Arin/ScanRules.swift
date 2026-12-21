@@ -68,6 +68,32 @@ struct ScanRules: Sendable {
         return projects.contains { Self.contains($0, path) }
     }
 
+    /// The rule of the first ancestor that protects its contents (`protect` or
+    /// `unsupported`; application bundles count as unsupported), or nil.
+    func ancestorRule(of url: URL) -> Directory? {
+        var ancestor = URL(fileURLWithPath: "/", isDirectory: true)
+        for part in url.standardizedFileURL.pathComponents.dropFirst().dropLast() {
+            ancestor.append(path: part, directoryHint: .isDirectory)
+            switch directory(ancestor, hasSibling: { _ in false }) {
+            case let .protect(reason): return .protect(reason)
+            case .unsupported, .skip: return .unsupported
+            case .descend, .candidate: continue
+            }
+        }
+        return nil
+    }
+
+    /// Looks up names next to `url` on disk, for project markers such as `package.json`.
+    static func siblingExists(of url: URL) -> (String) -> Bool {
+        let parent = url.deletingLastPathComponent()
+        return { name in
+            if case .success = ScanEntry.read(parent.appending(path: name, directoryHint: .notDirectory)) {
+                return true
+            }
+            return false
+        }
+    }
+
     /// - Parameter hasSibling: Whether the directory's parent contains a file with this name.
     func directory(_ url: URL, hasSibling: (String) -> Bool) -> Directory {
         let parts = url.standardizedFileURL.pathComponents
