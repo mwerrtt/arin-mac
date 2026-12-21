@@ -20,8 +20,15 @@ enum ScanProbe {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
-        panel.message = "Tarama denemesi için klasör seç. Dosyalar yalnızca okunur, değiştirilmez."
-        panel.prompt = "Tara"
+        if trash {
+            panel.message = "Taşıma ve geri alma denemesi: yalnızca \(trashMarker) işaret dosyası olan bir test " +
+                "klasörü seç. Taramadan sonra taşınacak öğeler gösterilir ve onayın istenir. Onay verirsen bu öğeler " +
+                "Çöp Sepeti’ne taşınır ve hemen geri yüklenir. Hiçbir dosya silinmez."
+            panel.prompt = "Test klasörünü seç"
+        } else {
+            panel.message = "Tarama denemesi için klasör seç. Dosyalar yalnızca okunur, değiştirilmez."
+            panel.prompt = "Tara"
+        }
         guard panel.runModal() == .OK, !panel.urls.isEmpty else {
             emit("scan-probe: no folder selected")
             NSApp.terminate(nil)
@@ -64,6 +71,14 @@ enum ScanProbe {
         do {
             let selection = Set(ScanReport.countable(report.items).map(\.id))
             let plan = try await CleanupPlanner(request: request).plan(report, selection: selection)
+            guard !plan.isEmpty else {
+                emit("trash-probe: nothing to move")
+                return
+            }
+            guard await confirm(plan) else {
+                emit("trash-probe: not confirmed, nothing moved")
+                return
+            }
             let session = CleanupSession(plan: plan, request: request, mode: .moveToTrash)
             var events = 0
             for await _ in session.events { events += 1 }
@@ -86,6 +101,22 @@ enum ScanProbe {
         } catch {
             emit("trash-probe: plan failed \(error)")
         }
+    }
+
+    /// Lists exactly the test items that will move and asks before anything happens.
+    @MainActor private static func confirm(_ plan: CleanupPlan) -> Bool {
+        let names = plan.entries.prefix(12).map { "• \($0.item.location.lastPathComponent)" }
+        let more = plan.entries.count > 12 ? ["• … ve \(plan.entries.count - 12) öğe daha"] : []
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "\(plan.entries.count) test öğesi Çöp Sepeti’ne taşınıp geri yüklensin mi?"
+        alert.informativeText = (names + more).joined(separator: "\n") +
+            "\n\nToplam \(Volume.format(plan.estimate.logicalSize)). Öğeler Çöp Sepeti’ne taşınır ve hemen özgün " +
+            "konumlarına geri yüklenir. Hiçbir dosya silinmez; konum doluysa öğe yeni bir adla geri yüklenir."
+        alert.addButton(withTitle: "Taşı ve geri yükle")
+        alert.addButton(withTitle: "Vazgeç")
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private static func emit(_ text: String) {
