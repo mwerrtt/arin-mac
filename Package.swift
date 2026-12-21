@@ -1,10 +1,24 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
+// Include approved designs during the interactive home preview.
+let previews = ["scan", "results", "map", "protection", "history", "expert"]
+    .map { Resource.copy("docs/concepts/\($0)-dark.png") }
+
 let package = Package(
-    name: "Sade",
+    name: "Arin",
     platforms: [.macOS(.v14)],
     targets: [
+        .executableTarget(
+            name: "Arin", path: ".",
+            exclude: ["Sources/Sade", "Tests", "scripts", "dist", "LICENSE", "README.md",
+                      "PLAN.md", "docs/preview.png", "docs/concepts/A.png", "docs/concepts/B.png",
+                      "docs/concepts/C.png", "docs/concepts/A2.png", "docs/concepts/A2-dark.png",
+                      "docs/concepts/biz-settings-dark.png", "docs/concepts/menu-dark.png"],
+            sources: ["Sources/Arin"],
+            resources: [.copy("Resources/Biz.png")] + previews
+        ),
+        .testTarget(name: "ArinTests", dependencies: ["Arin"]),
         .executableTarget(name: "Sade"),
         .testTarget(name: "SadeTests", dependencies: ["Sade"])
     ]

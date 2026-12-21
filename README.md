@@ -2,13 +2,13 @@
 
 *Küçük bir arı, büyük bir temizlik.*
 
-Arın is an open-source macOS disk cleanup project. This design checkpoint includes nine approved screen designs and an early SwiftUI prototype called Sade. The prototype uses sample data only and cannot scan, move or delete your files.
+Arın is an open-source macOS disk cleanup project. This SwiftUI home preview reads the current volume capacity and offers theme and mascot settings. Scanning, cleanup and the other tools are design previews only.
 
-**Proje durumu** · Arın’ın dokuz ekranı tasarlandı. Aşağıdaki görsel onaylanan ana ekran tasarımıdır. Depoda çalıştırılabilen ilk SwiftUI demosu Sade adını taşıyor ve yalnızca örnek veriler kullanıyor.
+**Proje durumu** · Arın’ın SwiftUI ana ekranı, kullanıcı klasörünün bulunduğu birimin kapasitesini ve boş alanını gösterir. Etkin pencerede bilgiler dakikada bir ve ⌘R ile yenilenir. ⌘, ile tema ve Bız ayarlarını açabilirsiniz. Akıllı Tarama ve diğer araçlar örnek görsellerle açılır. Bu sürüm klasörleri taramaz, dosya taşımaz veya silmez.
 
 ![Arın'ın koyu temalı ana ekran tasarımı](docs/concepts/A2-dark.png)
 
-[Açık tema](docs/concepts/A2.png) · [Ürün planı](PLAN.md) · [Çalışan demonun görünümü](docs/preview.png) · [MIT lisansı](LICENSE)
+[Açık tema](docs/concepts/A2.png) · [Ürün planı](PLAN.md) · [Eski Sade demosu](docs/preview.png) · [MIT lisansı](LICENSE)
 
 ## Tasarım turu
 
@@ -23,22 +23,22 @@ Arın is an open-source macOS disk cleanup project. This design checkpoint inclu
 | [Menü çubuğu](docs/concepts/menu-dark.png) | Boş alanı kontrol et ve tarama başlat. |
 | [Bız ayarları](docs/concepts/biz-settings-dark.png) | Arı maskotunun hareket, ses ve görünürlük ayarlarını değiştir. |
 
-## SwiftUI demosunu çalıştırma
+## Arın’ı çalıştırma
 
-macOS 14 veya üzeri ve Swift 5.9 veya üzerini içeren Xcode ile proje klasöründe çalıştırın.
+macOS 14 veya üzeri ve Swift 5.9 veya üzerini içeren Xcode ile proje klasöründe çalıştırın. Liquid Glass görünümü için macOS 26 veya üzeri ve Xcode 26 veya üzeri gerekir.
 
 ```sh
-swift run Sade
+swift run Arin
 ```
-
-Bir satıra tıklayarak örnek yolu ve olası etkileri inceleyin. Kutucuklarla seçim yapın, ardından **Seçimi gözden geçir** ve **Taşımayı simüle et** düğmelerini kullanın. **Demoyu sıfırla** başlangıç durumuna döner.
 
 ## Test ve yerel uygulama paketi
 
 ```sh
 swift test
 ./scripts/build-app.sh
-open dist/Sade.app
+open "dist/Arın.app"
 ```
 
-Derleme betiği Intel ve Apple Silicon için yerel bir uygulama paketi üretir. Demo Apple Silicon üzerinde denendi. Intel cihaz testi, dağıtım imzası ve Apple noter onayı henüz tamamlanmadı.
+Derleme betiği Intel ve Apple Silicon için yerel bir uygulama paketi üretir. Arın Apple Silicon üzerinde denendi. Intel cihaz testi, dağıtım imzası ve Apple noter onayı henüz tamamlanmadı.
+
+Önceki Sade demosunu örnek verilerle çalıştırmak için `swift run Sade` kullanabilirsiniz.

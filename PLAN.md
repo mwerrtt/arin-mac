@@ -8,7 +8,7 @@
 Kullanıcı, hangi dosyanın neden yer kapladığını ve kaldırırsa ne olacağını tek ekranda anlayabilsin. Seçimlerini inceleyip onayladıktan sonra desteklenen öğeleri Çöp Sepeti’ne taşıyabilsin.
 
 **Bugünkü durum**
-Arın’ın dokuz ekranı onaylandı. Mevcut Sade prototipi önceki bir denemedir. Arın ekranları henüz SwiftUI’a aktarılmadı. Intel ve Apple Silicon hedefleniyor. macOS 14 önerilen alt sınır. Sistem efektleri için uyumluluk ve cihaz testleri yapılacak.
+Arın’ın dokuz ekranı onaylandı. Arın’ın SwiftUI ana ekranı gerçek disk kapasitesini gösteriyor. Tema ve Bız ayarları çalışıyor. Tarama ve diğer araçlar bu aşamada görsel önizleme sunuyor. Sade önceki prototiptir. Intel ve Apple Silicon hedefleniyor. macOS 14 önerilen alt sınır. Sistem efektleri için uyumluluk ve cihaz testleri yapılacak.
 
 ### Tasarım değerlendirmesi
 
@@ -139,7 +139,7 @@ Aşağıdaki sürüm dağılımı öneridir. İlk sürüm kapsamı birlikte netl
 | v0.3 · Kullanılabilirlik | 09 Türkçe, İngilizce ve Almanca metinler, 10 koyu görünüm, klavye ve VoiceOver, 11 büyük klasörler | Üç dilde, küçük ekranda ve klavye ile akış tamamlanır. | Yeniden tahmin edilecek |
 | v1.0 · Dağıtım | 12 cihaz matrisi, 13 imzalama, 14 belgeler ve sürüm paketi | Temiz bir Mac’te kurulum, ilk açılış, izin reddi ve örnek taşıma sınanır. | 3–5 gün |
 
-**İlk geliştirme işi** izin deneyi. Geçici bir deneme klasöründe ve hedeflenen gerçek konumlarda hangi metaveriye erişildiğini salt okunur biçimde doğrula. Her konum için izin verildi, reddedildi ve sonradan kaldırıldı durumlarını kaydet. İzin modeliyle güvenilir biçimde erişilemeyen kategorileri yalnızca yönlendirme ekranına dönüştür.
+**Sıradaki geliştirme işi** salt okunur tarama için izin deneyi. Geçici bir deneme klasöründe ve hedeflenen gerçek konumlarda hangi metaveriye erişildiğini salt okunur biçimde doğrula. Her konum için izin verildi, reddedildi ve sonradan kaldırıldı durumlarını kaydet. İzin modeliyle güvenilir biçimde erişilemeyen kategorileri yalnızca yönlendirme ekranına dönüştür.
 
 ## 6. Yayın öncesi testler
 
