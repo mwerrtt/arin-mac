@@ -7,5 +7,7 @@ enum Artwork {
         return image
     }
 
-    static let bee = load("Biz") ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Bız")!
+    static let bee = load("Biz")
+        ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Bız")
+        ?? NSImage()
 }

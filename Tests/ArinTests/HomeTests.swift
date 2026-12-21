@@ -18,6 +18,30 @@ final class HomeTests: XCTestCase {
         XCTAssertEqual(Volume.format(0), "0 GB")
     }
 
+    func testStoredKeysAreLanguageIndependent() {
+        XCTAssertEqual(Appearance.allCases.map(\.rawValue), ["system", "light", "dark"])
+        XCTAssertEqual(Motion.allCases.map(\.rawValue), ["off", "calm", "lively", "interactive"])
+        XCTAssertEqual(Mode.allCases.map(\.rawValue), ["standard", "expert"])
+        XCTAssertEqual(Motion.lively.title, "Canlı")
+    }
+
+    func testLegacyPreferencesMigrate() throws {
+        let suite = "ArinTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("Koyu", forKey: "appearance")
+        defaults.set("Etkileşimli", forKey: "motion")
+        defaults.set("Uzman", forKey: "mode")
+
+        StoredPreferences.migrate(defaults)
+        XCTAssertEqual(defaults.string(forKey: "appearance"), Appearance.dark.rawValue)
+        XCTAssertEqual(defaults.string(forKey: "motion"), Motion.interactive.rawValue)
+        XCTAssertEqual(defaults.string(forKey: "mode"), Mode.expert.rawValue)
+
+        StoredPreferences.migrate(defaults)
+        XCTAssertEqual(defaults.string(forKey: "motion"), Motion.interactive.rawValue)
+    }
+
     func testPackagedAssets() throws {
         for file in ["Biz"] + Design.allCases.map({ $0.rawValue + "-dark" }) {
             let image = try XCTUnwrap(Artwork.load(file), file)

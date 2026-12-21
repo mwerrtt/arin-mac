@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# The workflow only reads the repository. Signing keys are never available here.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Testler
+        run: swift test
+      - name: Yerel uygulama paketi
+        run: ./scripts/build-app.sh
+      - name: İmza ve sandbox denetimi
+        run: |
+          codesign -dv "dist/Arın.app" 2>&1 | grep -q "runtime"
+          codesign -d --entitlements - --xml "dist/Arın.app" | grep -q "com.apple.security.app-sandbox"

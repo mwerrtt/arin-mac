@@ -1,10 +1,26 @@
 #!/bin/bash
-# Local unsigned distribution preview, with ad-hoc signing for on-device use.
+# Builds dist/Arın.app as a Universal 2 bundle with App Sandbox and Hardened Runtime.
+#
+# Local build (ad-hoc signature, runs only on this Mac):
+#   ./scripts/build-app.sh
+# Release build (Developer ID signature, notarization and stapling):
+#   ARIN_SIGN_IDENTITY="Developer ID Application: Ad Soyad (TEAMID)" \
+#   ARIN_NOTARY_PROFILE=arin-notary ./scripts/build-app.sh
+# Create the notary profile once with `xcrun notarytool store-credentials arin-notary`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+identity="${ARIN_SIGN_IDENTITY:--}"
+notary="${ARIN_NOTARY_PROFILE:-}"
+if [[ -n "$notary" && "$identity" == "-" ]]; then
+  echo "Noter onayı için ARIN_SIGN_IDENTITY ile bir Developer ID kimliği verin." >&2
+  exit 1
+fi
+
 app="dist/Arın.app"
+zip="dist/Arin.zip"
 assets="$app/Contents/Resources"
 iconset=".build/Arin.iconset"
+rm -rf "$app" "$zip" "$zip.sha256" dist/Arin-local.zip
 mkdir -p "$app/Contents/MacOS" "$assets" "$iconset"
 xcrun swiftc Sources/Arin/Brand.swift scripts/Icon.swift -o .build/icon
 .build/icon
@@ -29,17 +45,30 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIconFile</key><string>Arin.icns</string>
     <key>CFBundleDevelopmentRegion</key><string>tr</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.0.2</string>
-    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleShortVersionString</key><string>0.0.3</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
 # Finder may add metadata to this local build before signing.
-xattr -d com.apple.FinderInfo "$app" 2>/dev/null || true
-codesign --force --sign - "$app"
-codesign --verify --strict "$app"
+xattr -cr "$app"
+sign=(codesign --force --options runtime --entitlements scripts/Arin.entitlements --sign "$identity")
+[[ "$identity" != "-" ]] && sign+=(--timestamp)
+"${sign[@]}" "$app"
+codesign --verify --strict --deep "$app"
 xcrun lipo -archs "$app/Contents/MacOS/Arin"
-# Also keep a clean snapshot without Finder metadata from synced folders.
-ditto -c -k --norsrc --noextattr --keepParent "$app" dist/Arin-local.zip
+
+package() { ditto -c -k --norsrc --noextattr --keepParent "$app" "$zip"; }
+package
+if [[ -n "$notary" ]]; then
+  xcrun notarytool submit "$zip" --keychain-profile "$notary" --wait
+  xcrun stapler staple "$app"
+  xcrun stapler validate "$app"
+  spctl --assess --type execute -vv "$app"
+  package
+fi
+(cd dist && shasum -a 256 "$(basename "$zip")" > "$(basename "$zip").sha256")
+cat "$zip.sha256"
