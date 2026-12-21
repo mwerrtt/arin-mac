@@ -161,15 +161,18 @@ struct InspectionResults: View {
                     .buttonStyle(.borderedProminent).controlSize(.large).disabled(scan.selected.isEmpty)
             }
         }.padding(.horizontal, 46).padding(.vertical, 20)
-        .sheet(item: $detail) { item in
-            VStack(alignment: .leading, spacing: 14) {
-                Text(item.location.lastPathComponent).font(.title2.bold())
-                Text(item.location.path(percentEncoded: false)).font(.body.monospaced()).textSelection(.enabled)
-                Text(item.reason.explanation)
-                Text("Boyut \(Volume.format(item.logicalSize))  ·  Diskte \(Volume.format(item.allocatedSize))")
-                if let date = item.modified { Text("Son değişiklik \(date.formatted())").foregroundStyle(.secondary) }
-                Button("Kapat") { detail = nil }.keyboardShortcut(.cancelAction)
-            }.padding(24).frame(width: 500)
+        .disabled(detail != nil)
+        .overlay(alignment: .trailing) {
+            if let item = detail {
+                FileInspector(item: item, close: { detail = nil }) {
+                    if scan.canSelect(item) {
+                        Button(scan.selected.contains(item.id) ? "Seçimden çıkar" : "Seç") {
+                            scan.toggle(item)
+                            detail = nil
+                        }
+                    }
+                }
+            }
         }
         .sheet(isPresented: $issues) {
             VStack(alignment: .leading) {
@@ -184,19 +187,7 @@ struct InspectionResults: View {
             }.padding().frame(width: 540, height: 350)
         }
         .sheet(isPresented: $reviewing) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Seçimi gözden geçir").font(.title2.bold())
-                Text("Bu sürüm yalnızca inceleme yapar. Hiçbir dosya taşınmaz veya silinmez.")
-                List(scan.choices) { item in
-                    Text(item.location.path(percentEncoded: false)).font(.body.monospaced())
-                    Text(item.reason.explanation).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Text("Seçilen boyut  ·  \(Volume.format(scan.bytes))").bold()
-                    Spacer()
-                    Button("Geri dön") { reviewing = false }.keyboardShortcut(.cancelAction)
-                }
-            }.padding(22).frame(width: 570, height: 370)
+            CleanupReview(scan: scan, report: report)
         }
     }
 
