@@ -37,6 +37,11 @@ struct ScanRules: Sendable {
         "CloudStorage", "Messages", "Keychains", "Accounts", "Safari", "Cookies"
     ]
     static let installers: Set<String> = ["dmg", "pkg", "mpkg"]
+    /// `~/Library/Caches` folders known to hold only re-downloadable data.
+    /// Every other cache stays `review`. Extend only together with a test.
+    static let knownRegenerableCaches: Set<String> = [
+        "Homebrew", "pip", "Yarn", "CocoaPods", "go-build", "org.swift.swiftpm"
+    ]
 
     init(request: ScanRequest) {
         self.request = request
@@ -84,8 +89,9 @@ struct ScanRules: Sendable {
 
         // Candidates.
         if parent == "Caches", grandparent == "Library" {
-            // Apple's own caches stay with the user's judgement.
-            return .candidate(.cache, name.hasPrefix("com.apple.") ? .review : .low, .regenerableCache)
+            // Unknown caches stay with the user's judgement.
+            return .candidate(.cache, Self.knownRegenerableCaches.contains(name) ? .low : .review,
+                              .regenerableCache)
         }
         if name == "Build", parts.count >= 4, parts[parts.count - 3] == "DerivedData" {
             return .candidate(.developer, .review, .buildOutput)

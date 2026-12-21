@@ -82,13 +82,60 @@ final class ScanWalker {
 
         for root in await roots() {
             try await run.checkpoint()
+            try await start(root)
+        }
+        await flush()
+    }
+
+    /// A root gets the same rules as a folder found during the scan, and its
+    /// ancestors are checked too: a folder picked inside a protected location is protected.
+    private func start(_ root: ScanEntry) async throws {
+        switch rootRule(root) {
+        case let .protect(reason):
+            if root.isDirectory {
+                try await list(root, category: .other, risk: .protected, reason: reason, root: root)
+            } else {
+                await flush()
+                await run.record(ScanItem(id: root.id, location: root.url, parentID: nil, category: .other,
+                                          logicalSize: root.logicalSize, allocatedSize: root.allocatedSize,
+                                          modified: root.modified, risk: .protected, reason: reason))
+            }
+        case .unsupported, .skip:
+            await run.record(ScanIssue(kind: .unsupportedLocation, location: root.url))
+        case let .candidate(category, risk, reason):
+            if request.includes(category) {
+                try await list(root, category: category, risk: risk, reason: reason, root: root)
+            } else {
+                await count()
+            }
+        case .descend:
             if root.isDirectory {
                 try await directory(root, root: root, depth: 0)
             } else if root.isRegularFile {
                 try await file(root, atTopLevel: true)
             }
         }
-        await flush()
+    }
+
+    /// The first protecting ancestor wins. Otherwise the root's own rule applies.
+    private func rootRule(_ root: ScanEntry) -> ScanRules.Directory {
+        var ancestor = URL(fileURLWithPath: "/", isDirectory: true)
+        for part in root.url.standardizedFileURL.pathComponents.dropFirst().dropLast() {
+            ancestor.append(path: part, directoryHint: .isDirectory)
+            switch rules.directory(ancestor, hasSibling: { _ in false }) {
+            case .protect, .unsupported: return rules.directory(ancestor, hasSibling: { _ in false })
+            case .skip: return .unsupported
+            case .descend, .candidate: continue
+            }
+        }
+        guard root.isDirectory else { return .descend }
+        let parent = root.url.deletingLastPathComponent()
+        return rules.directory(root.url) { name in
+            if case .success = ScanEntry.read(parent.appending(path: name, directoryHint: .notDirectory)) {
+                return true
+            }
+            return false
+        }
     }
 
     /// Requested roots and projects without symbolic links, duplicates or nesting.
@@ -194,24 +241,40 @@ final class ScanWalker {
                                   modified: entry.modified, risk: match.risk, reason: match.reason))
     }
 
-    /// Measures a directory as one unit and reports it.
-    private func list(_ entry: ScanEntry, category: ScanCategory, risk: ScanRisk,
-                      reason: ScanReason, root: ScanEntry) async throws {
+    /// Measures a directory as one unit and reports it, then any protected
+    /// folder found inside it as a separate protected item.
+    private func list(_ entry: ScanEntry, category: ScanCategory, risk: ScanRisk, reason: ScanReason,
+                      root: ScanEntry, parentID: ScanItem.ID? = nil) async throws {
         guard !visitedDirectories.contains(entry.id) else { return }
         await flush()
         await run.begin(category)
-        let size = try await measure(entry, root: root)
+        let size = try await measure(entry, root: root, applyRules: risk != .protected)
         await flush()
-        await run.record(ScanItem(id: entry.id, location: entry.url, parentID: nil, category: category,
+        // A folder that holds excluded or protected content is never preselected.
+        let risk: ScanRisk = size.withheld && risk == .low ? .review : risk
+        await run.record(ScanItem(id: entry.id, location: entry.url, parentID: parentID, category: category,
                                   logicalSize: size.logical, allocatedSize: size.allocated,
                                   modified: entry.modified, risk: risk, reason: reason))
+        for (child, childReason) in size.protected {
+            try await list(child, category: .other, risk: .protected, reason: childReason,
+                           root: root, parentID: entry.id)
+        }
+    }
+
+    private struct Measurement {
+        var logical: Int64 = 0
+        var allocated: Int64 = 0
+        /// Excluded or protected content was left out of the size.
+        var withheld = false
+        var protected: [(ScanEntry, ScanReason)] = []
     }
 
     /// Adds up a directory's files without following links or leaving the volume.
-    /// Unreadable subfolders are reported, so the size is known to be partial.
-    private func measure(_ top: ScanEntry, root: ScanEntry) async throws -> (logical: Int64, allocated: Int64) {
-        var logical: Int64 = 0
-        var allocated: Int64 = 0
+    /// Excluded locations are left out. Unless the directory is protected itself,
+    /// protected and unsupported folders inside it are left out too. Unreadable
+    /// subfolders are reported, so the size is known to be partial.
+    private func measure(_ top: ScanEntry, root: ScanEntry, applyRules: Bool) async throws -> Measurement {
+        var result = Measurement()
         var stack = [top]
         while let dir = stack.popLast() {
             guard visitedDirectories.insert(dir.id).inserted else { continue }
@@ -225,21 +288,42 @@ final class ScanWalker {
                 continue
             }
             for name in names {
-                guard case let .success(entry) = ScanEntry.read(dir.url.appending(path: name, directoryHint: .notDirectory)),
+                let url = dir.url.appending(path: name, directoryHint: .notDirectory)
+                guard case let .success(entry) = ScanEntry.read(url),
                       entry.device == root.device, !entry.isSymbolicLink else {
                     await count()
                     continue
                 }
+                if rules.isExcluded(url) {
+                    result.withheld = true
+                    await count()
+                    continue
+                }
+                if entry.isDirectory, applyRules {
+                    switch rules.directory(url, hasSibling: { _ in false }) {
+                    case let .protect(reason):
+                        result.withheld = true
+                        result.protected.append((entry, reason))
+                        await count()
+                        continue
+                    case .unsupported:
+                        result.withheld = true
+                        await run.record(ScanIssue(kind: .unsupportedLocation, location: url))
+                        continue
+                    case .descend, .skip, .candidate:
+                        break
+                    }
+                }
                 if entry.isDirectory {
                     stack.append(entry)
                 } else if countLinks(entry) {
-                    logical += entry.logicalSize
-                    allocated += entry.allocatedSize
+                    result.logical += entry.logicalSize
+                    result.allocated += entry.allocatedSize
                 }
                 await count()
             }
         }
-        return (logical, allocated)
+        return result
     }
 
     // MARK: Helpers

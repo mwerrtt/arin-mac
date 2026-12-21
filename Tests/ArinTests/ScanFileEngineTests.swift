@@ -22,7 +22,8 @@ final class ScanFileEngineTests: XCTestCase {
     }
 
     // root/
-    //   Library/Caches/com.example.video/       cache, low          3000 + 2000
+    //   Library/Caches/Homebrew/                cache, low (known)  1500
+    //   Library/Caches/com.example.video/       cache, review       3000 + 2000
     //   Library/Caches/com.apple.test/          cache, review       1000
     //   Library/Developer/Xcode/DerivedData/Proj-abc/Build/        developer 4000
     //   Library/Developer/Xcode/DerivedData/Proj-abc/Index.noindex/  not listed
@@ -37,6 +38,7 @@ final class ScanFileEngineTests: XCTestCase {
     //   Thing.app/Contents/big                  application: skipped
     //   big.bin                                 large file 8000
     private func makeTree() throws {
+        try write("Library/Caches/Homebrew/downloads/pkg.tar.gz", 1_500)
         try write("Library/Caches/com.example.video/a.cache", 3_000)
         try write("Library/Caches/com.example.video/sub/b.cache", 2_000)
         try write("Library/Caches/com.apple.test/c.cache", 1_000)
@@ -109,11 +111,12 @@ final class ScanFileEngineTests: XCTestCase {
         XCTAssertEqual(installer.count, 1)
         XCTAssertTrue(installer[0].location.lastPathComponent.hasPrefix("Tool"))
         XCTAssertEqual(Set(items.keys).subtracting(["Tool.dmg", "Tool-copy.dmg"]),
-                       ["com.example.video", "com.apple.test", "Build", "node_modules", ".build",
+                       ["Homebrew", "com.example.video", "com.apple.test", "Build", "node_modules", ".build",
                         ".git", "Box.utm", "Mail", "big.bin"])
 
         XCTAssertEqual(items["com.example.video"]?.logicalSize, 5_000)
-        XCTAssertEqual(items["com.example.video"]?.risk, .low)
+        XCTAssertEqual(items["com.example.video"]?.risk, .review, "Unknown caches are not preselected")
+        XCTAssertEqual(items["Homebrew"]?.risk, .low)
         XCTAssertEqual(items["com.apple.test"]?.risk, .review)
         XCTAssertEqual(items["Build"]?.reason, .buildOutput)
         XCTAssertEqual(items["node_modules"]?.reason, .dependencyFolder)
@@ -123,12 +126,12 @@ final class ScanFileEngineTests: XCTestCase {
         XCTAssertEqual(items["Box.utm"]?.reason, .virtualMachine)
         XCTAssertEqual(items["Mail"]?.reason, .mailArchive)
 
-        XCTAssertEqual(report.totals[.cache]?.logicalSize, 6_000)
+        XCTAssertEqual(report.totals[.cache]?.logicalSize, 7_500)
         XCTAssertEqual(report.totals[.developer]?.logicalSize, 6_100)
         XCTAssertEqual(report.totals[.installer]?.logicalSize, 2_500)
         XCTAssertEqual(report.totals[.largeFile]?.logicalSize, 8_000)
-        XCTAssertEqual(report.total.logicalSize, 22_600)
-        XCTAssertEqual(report.recommended.logicalSize, 5_000, "Only the third-party cache is recommended")
+        XCTAssertEqual(report.total.logicalSize, 24_100)
+        XCTAssertEqual(report.recommended.logicalSize, 1_500, "Only the known cache is recommended")
         XCTAssertNil(report.totals[.other], "Protected items stay out of totals")
 
         XCTAssertTrue(report.issues.contains { $0.kind == .unsupportedLocation && $0.location.lastPathComponent == "Containers" })
@@ -196,7 +199,7 @@ final class ScanFileEngineTests: XCTestCase {
     func testCategoryFilter() async {
         let report = await scan(request(categories: [.cache]))
         XCTAssertEqual(Set(report.items.filter { $0.risk != .protected }.map(\.category)), [.cache])
-        XCTAssertEqual(report.total.logicalSize, 6_000)
+        XCTAssertEqual(report.total.logicalSize, 7_500)
     }
 
     func testPermissionDeniedIsReported() async throws {
@@ -240,6 +243,63 @@ final class ScanFileEngineTests: XCTestCase {
         await session.cancel()
         let report = await session.report
         XCTAssertEqual(report.completion, .cancelled)
+    }
+
+    // MARK: Regression: protection of roots and inside measured folders
+
+    func testProtectedFolderPickedAsRootStaysProtected() async {
+        let report = await scan(request([url("VMs/Box.utm")]))
+        XCTAssertEqual(report.items.count, 1)
+        XCTAssertEqual(report.items.first?.risk, .protected)
+        XCTAssertEqual(report.items.first?.reason, .virtualMachine)
+        XCTAssertEqual(report.items.first?.logicalSize, 6_000)
+        XCTAssertFalse(report.items.contains { $0.category == .largeFile }, "disk.img is not a large-file candidate")
+        XCTAssertEqual(report.total, .zero)
+    }
+
+    func testFolderInsideProtectedLocationIsProtected() async throws {
+        try write("VMs/Box.utm/Images/disk2.img", 7_000)
+        for root in [url("VMs/Box.utm/Images"), url("VMs/Box.utm/Images/disk2.img"), url("Projects/web/.git/objects")] {
+            let report = await scan(request([root]))
+            XCTAssertTrue(report.items.allSatisfy { $0.risk == .protected }, root.lastPathComponent)
+            XCTAssertEqual(report.total, .zero, root.lastPathComponent)
+        }
+    }
+
+    func testUnsupportedLocationPickedAsRootIsNotScanned() async {
+        let report = await scan(request([url("Library/Containers/com.example.app")]))
+        XCTAssertTrue(report.items.isEmpty)
+        XCTAssertEqual(report.issues.map(\.kind), [.unsupportedLocation])
+    }
+
+    func testCandidatePickedAsRootIsClassified() async {
+        let report = await scan(request([url("Library/Caches/com.example.video")]))
+        XCTAssertEqual(report.items.map(\.reason), [.regenerableCache])
+        XCTAssertEqual(report.total.logicalSize, 5_000)
+    }
+
+    func testMeasurementLeavesOutExcludedFolders() async {
+        let report = await scan(request(excluded: [url("Library/Caches/com.example.video/sub"),
+                                                    url("Library/Caches/Homebrew/downloads")]))
+        let items = names(report)
+        XCTAssertEqual(items["com.example.video"]?.logicalSize, 3_000)
+        XCTAssertEqual(items["Homebrew"]?.logicalSize, 0)
+        XCTAssertEqual(items["Homebrew"]?.risk, .review, "A folder with excluded content is not preselected")
+    }
+
+    func testMeasurementLeavesOutProtectedFolders() async throws {
+        try write("Library/Caches/Homebrew/repo/.git/HEAD", 800)
+        try write("Library/Caches/Homebrew/Box.utm/disk", 3_000)
+        let report = await scan(request())
+        let items = names(report)
+        let cache = try XCTUnwrap(items["Homebrew"])
+        XCTAssertEqual(cache.logicalSize, 1_500, "Protected content is not part of the candidate")
+        XCTAssertEqual(cache.risk, .review)
+        let inner = report.items.filter { $0.parentID == cache.id }
+        XCTAssertEqual(Set(inner.map(\.reason)), [.versionControl, .virtualMachine])
+        XCTAssertTrue(inner.allSatisfy { $0.risk == .protected })
+        XCTAssertEqual(report.totals[.cache]?.logicalSize, 7_500)
+        XCTAssertEqual(report.recommended, .zero)
     }
 
     func testVolumeKeepsBothFreeSpaceValues() throws {
