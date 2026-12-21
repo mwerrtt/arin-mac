@@ -11,6 +11,8 @@ final class CleanupPlanTests: XCTestCase {
         root = FileManager.default.temporaryDirectory
             .appending(path: "ArinCleanupTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try write("Library/Caches/Homebrew/downloads/a.tar.gz", 1_500)        // cache, low
+        try FileManager.default.createDirectory(at: url("Library/Caches/Homebrew/empty"),
+                                                withIntermediateDirectories: true)
         try write("Library/Caches/com.example.video/v.cache", 3_000)          // cache, review
         try write("Downloads/Tool.dmg", 2_500)                                // installer
         try write("Downloads/Other.pkg", 700)                                 // installer
@@ -22,7 +24,8 @@ final class CleanupPlanTests: XCTestCase {
 
     override func tearDownWithError() throws {
         for path in ["big.bin", "Downloads"] { _ = chflags(url(path).path, 0) }
-        for path in ["Downloads", "Library/Caches/Homebrew"] {
+        for path in ["Downloads", "Library/Caches/Homebrew", "Library/Caches/Homebrew/empty",
+                     "Library/Caches/Homebrew/downloads", "Library/Caches/com.example.video"] {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url(path).path)
         }
         try? FileManager.default.removeItem(at: root)
@@ -216,6 +219,84 @@ final class CleanupPlanTests: XCTestCase {
         let skipped = reasons(try await plan(report, allSelectable(report)))
         XCTAssertEqual(skipped["big.bin"], .locked)
         XCTAssertEqual(skipped["Tool.dmg"], .locked, "Locked parent folder")
+    }
+
+    // MARK: Unreadable content (regression)
+
+    func testUnreadableFolderInsideCandidateIsSkipped() async throws {
+        let report = await scan()
+        // An empty folder becomes unreadable: the size stays the same, so a silent
+        // skip would approve the candidate.
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url("Library/Caches/Homebrew/empty").path)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url("Library/Caches/com.example.video").path)
+        let plan = try await plan(report, allSelectable(report))
+        let skipped = reasons(plan)
+        XCTAssertEqual(skipped["Homebrew"], .permissionDenied)
+        XCTAssertEqual(skipped["com.example.video"], .permissionDenied, "The candidate itself is unreadable")
+        XCTAssertFalse(plan.entries.contains { $0.item.category == .cache })
+    }
+
+    func testFolderBecomingUnreadableBeforeRunIsSkipped() async throws {
+        let report = await scan()
+        let plan = try await plan(report, allSelectable(report))
+        XCTAssertTrue(plan.entries.contains { $0.item.location.lastPathComponent == "Homebrew" })
+        try FileManager.default.setAttributes([.posixPermissions: 0],
+                                              ofItemAtPath: url("Library/Caches/Homebrew/downloads").path)
+        let result = await CleanupRunner(request: request()).run(plan)
+        XCTAssertEqual(result.skipped.map(\.reason), [.permissionDenied])
+        XCTAssertEqual(result.skipped.first?.location?.lastPathComponent, "Homebrew")
+    }
+
+    // MARK: Same-size changes before the action
+
+    /// Rewrites a file with different bytes of the same length and sets its
+    /// modification time back to the exact nanosecond.
+    private func rewriteKeepingDate(_ path: String, _ change: () throws -> Void) throws {
+        let target = url(path)
+        guard case let .success(before) = ScanEntry.read(target) else { return XCTFail(path) }
+        try change()
+        var times = [timespec(tv_sec: 0, tv_nsec: Int(UTIME_OMIT)),
+                     timespec(tv_sec: Int(before.modifiedStamp / 1_000_000_000),
+                              tv_nsec: Int(before.modifiedStamp % 1_000_000_000))]
+        XCTAssertEqual(utimensat(AT_FDCWD, target.path, &times, AT_SYMLINK_NOFOLLOW), 0)
+        guard case let .success(after) = ScanEntry.read(target) else { return XCTFail(path) }
+        XCTAssertEqual(after.modifiedStamp, before.modifiedStamp, "Date restored exactly")
+        XCTAssertEqual(after.logicalSize, before.logicalSize, "Same size")
+    }
+
+    func testSameSizeChangesAreCaughtBeforeTheAction() async throws {
+        let report = await scan()
+        let plan = try await plan(report, allSelectable(report))
+        XCTAssertEqual(plan.entries.count, 6)
+
+        try rewriteKeepingDate("big.bin") {
+            try Data(repeating: 7, count: 8_000).write(to: url("big.bin"))
+        }
+        try rewriteKeepingDate("Library/Caches/Homebrew/downloads/a.tar.gz") {
+            let handle = try FileHandle(forWritingTo: url("Library/Caches/Homebrew/downloads/a.tar.gz"))
+            try handle.write(contentsOf: Data(repeating: 9, count: 10))
+            try handle.close()
+        }
+        // A rename inside a folder: same total size, folder date restored.
+        try rewriteKeepingDate("Library/Caches/com.example.video") {
+            try FileManager.default.moveItem(at: url("Library/Caches/com.example.video/v.cache"),
+                                             to: url("Library/Caches/com.example.video/w.cache"))
+        }
+
+        let result = await CleanupRunner(request: request()).run(plan)
+        let skipped = Dictionary(result.skipped.map { ($0.location?.lastPathComponent ?? "", $0.reason) },
+                                 uniquingKeysWith: { a, _ in a })
+        XCTAssertEqual(skipped, ["big.bin": .modified, "Homebrew": .modified, "com.example.video": .modified])
+        XCTAssertEqual(result.outcomes.filter { $0.status == .wouldMoveToTrash }.count, 3)
+    }
+
+    func testFingerprintIsStableWhenNothingChanges() async throws {
+        let report = await scan()
+        let first = try await plan(report, allSelectable(report))
+        let second = try await plan(report, allSelectable(report))
+        XCTAssertEqual(first.entries.map(\.fingerprint), second.entries.map(\.fingerprint))
+        let result = await CleanupRunner(request: request()).run(first)
+        XCTAssertTrue(result.skipped.isEmpty, "\(result.skipped)")
     }
 
     // MARK: Dry run

@@ -37,11 +37,12 @@ enum CleanupSkipReason: String, CaseIterable, Hashable, Sendable {
     case containsProtectedContent
 
     // Permissions
-    /// The app may not move it (folder or parent not writable, or sticky-bit owner rules).
+    /// The app may not read or move it: something inside is unreadable, a folder
+    /// or its parent is not writable, or sticky-bit owner rules forbid it.
     case permissionDenied
     /// The item or its folder carries the locked (immutable) flag.
     case locked
-    /// Its metadata could not be read.
+    /// It, or something inside it, could not be read, so it cannot be verified.
     case readFailed
 
     // Run
@@ -49,9 +50,18 @@ enum CleanupSkipReason: String, CaseIterable, Hashable, Sendable {
     case cancelled
 }
 
+/// Metadata digest of an item, taken when the plan is made: relative paths, file
+/// numbers, sizes, modification and status-change times of everything inside.
+/// A run compares it again, so a same-size rewrite or a rename inside a folder
+/// is caught even when the modification date was set back. No file is read.
+struct CleanupFingerprint: Hashable, Sendable {
+    let digest: String
+}
+
 /// A selected item that passed every check, with its state at scan time.
 struct CleanupEntry: Identifiable, Hashable, Sendable {
     let item: ScanItem
+    let fingerprint: CleanupFingerprint
     var id: ScanItem.ID { item.id }
 }
 

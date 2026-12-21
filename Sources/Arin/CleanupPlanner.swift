@@ -40,10 +40,11 @@ struct CleanupPlanner: Sendable {
                 continue
             }
             try Task.checkCancellation()
-            if let reason = CleanupAccess.with(request, { validator.validate(item) }) {
+            switch CleanupAccess.with(request, { validator.check(item) }) {
+            case let .passed(fingerprint):
+                entries.append(CleanupEntry(item: item, fingerprint: fingerprint))
+            case let .skipped(reason):
                 skipped.append(CleanupSkip(itemID: item.id, location: item.location, reason: reason))
-            } else {
-                entries.append(CleanupEntry(item: item))
             }
             await Task.yield()
         }
@@ -53,8 +54,9 @@ struct CleanupPlanner: Sendable {
     }
 }
 
-/// Carries out a plan. Every entry is checked once more right before its action.
-/// Only `dryRun` exists in this release: nothing is moved or deleted.
+/// Carries out a plan. Every entry is checked once more right before its action,
+/// against the fingerprint taken for the plan. Only `dryRun` exists in this
+/// release: nothing is moved or deleted.
 struct CleanupRunner: Sendable {
     let request: ScanRequest
 
@@ -66,7 +68,9 @@ struct CleanupRunner: Sendable {
                 outcomes.append(CleanupOutcome(item: entry.item, status: .skipped(.cancelled)))
                 continue
             }
-            if let reason = CleanupAccess.with(request, { validator.validate(entry.item) }) {
+            if let reason = CleanupAccess.with(request, {
+                validator.check(entry.item, expected: entry.fingerprint).reason
+            }) {
                 outcomes.append(CleanupOutcome(item: entry.item, status: .skipped(reason)))
                 continue
             }
