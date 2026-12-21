@@ -35,6 +35,11 @@ struct ScanRequest: Hashable, Sendable {
     var categories: Set<ScanCategory> = []
     /// Files at least this large are reported as `largeFile` when no other rule matches.
     var largeFileThreshold: Int64 = 1_000_000_000
+    /// Project folders the user added by hand. Scanned like roots; their build and
+    /// dependency folders become review candidates.
+    var projects: [URL] = []
+    /// Also treat any folder with project markers inside `roots` as a project.
+    var discoverProjects = false
 
     func includes(_ category: ScanCategory) -> Bool {
         categories.isEmpty || categories.contains(category)

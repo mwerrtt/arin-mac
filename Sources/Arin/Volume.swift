@@ -3,13 +3,24 @@ import Foundation
 struct Volume: Equatable {
     let name: String
     let capacity: Int64
-    let free: Int64
+    /// Free right now, without purgeable data (`volumeAvailableCapacity`).
+    let available: Int64
+    /// What macOS can make available for important use, purgeable data included.
+    /// Finder shows this value (`volumeAvailableCapacityForImportantUsage`).
+    let availableForImportantUsage: Int64
 
-    init?(name: String, capacity: Int64, free: Int64) {
-        guard capacity > 0, free >= 0, free <= capacity else { return nil }
+    init?(name: String, capacity: Int64, available: Int64, availableForImportantUsage: Int64) {
+        guard capacity > 0, available >= 0, available <= capacity,
+              availableForImportantUsage >= 0 else { return nil }
         self.name = name
         self.capacity = capacity
-        self.free = free
+        self.available = available
+        // Never report less than is free right now, or more than the volume holds.
+        self.availableForImportantUsage = min(max(availableForImportantUsage, available), capacity)
+    }
+
+    init?(name: String, capacity: Int64, free: Int64) {
+        self.init(name: name, capacity: capacity, available: free, availableForImportantUsage: free)
     }
 
     static func home() throws -> Volume? {
@@ -18,15 +29,18 @@ struct Volume: Equatable {
             .volumeNameKey, .volumeTotalCapacityKey,
             .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey
         ])
-        // Like Finder, count purgeable space that macOS frees on demand as available.
-        guard let total = info.volumeTotalCapacity,
-              let available = info.volumeAvailableCapacityForImportantUsage
-                ?? info.volumeAvailableCapacity.map(Int64.init) else {
+        guard let total = info.volumeTotalCapacity, let available = info.volumeAvailableCapacity else {
             return nil
         }
         return Volume(name: info.volumeName ?? "Yerel disk", capacity: Int64(total),
-                      free: min(available, Int64(total)))
+                      available: Int64(available),
+                      availableForImportantUsage: info.volumeAvailableCapacityForImportantUsage ?? Int64(available))
     }
+
+    /// The value the home screen shows today. Which one to show is the interface's decision.
+    var free: Int64 { availableForImportantUsage }
+    /// Space macOS can free on demand, such as caches and local snapshots.
+    var purgeable: Int64 { availableForImportantUsage - available }
 
     var used: Int64 { capacity - free }
     var fractionUsed: Double { Double(used) / Double(capacity) }

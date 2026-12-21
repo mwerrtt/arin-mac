@@ -167,10 +167,10 @@ actor ScanRun {
         emitProgress()
     }
 
-    /// Counts an inspected entry that produced no item, such as an ignored file.
-    func skip() {
-        guard !isCancelled, !finished else { return }
-        processed += 1
+    /// Counts inspected entries that produced no item, such as ignored files.
+    func skip(_ count: Int = 1) {
+        guard !isCancelled, !finished, count > 0 else { return }
+        processed += count
         emitProgress()
     }
 
