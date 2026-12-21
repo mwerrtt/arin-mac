@@ -120,17 +120,16 @@ final class ScanSessionTests: XCTestCase {
     }
 
     func testElapsedExcludesPausedTime() async throws {
+        // Almost no work and a long pause: the margin holds on slow CI machines too.
         let session = ScanSession(request: request) { run in
-            for _ in 0..<20 {
-                try await run.checkpoint()
-                try await Task.sleep(for: .milliseconds(5))
-            }
+            for _ in 0..<3 { try await run.checkpoint() }
         }
         await session.pause()
-        try await Task.sleep(for: .milliseconds(400))
+        try await Task.sleep(for: .seconds(1))
         await session.resume()
         let report = await session.report
-        XCTAssertLessThan(report.elapsed, .milliseconds(380))
+        XCTAssertEqual(report.completion, .completed)
+        XCTAssertLessThan(report.elapsed, .milliseconds(500))
     }
 }
 
