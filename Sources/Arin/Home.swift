@@ -8,6 +8,8 @@ struct Home: View {
     @AppStorage("showBee") private var showBee = true
     @State private var volume: Volume?
     @State private var failed = false
+    @StateObject private var scan = Inspection()
+    @State private var setup = false
     @State private var design: Design?
 
     var body: some View {
@@ -16,20 +18,36 @@ struct Home: View {
             let scale = min(width / 980, proxy.size.height / 604)
             VStack(spacing: 0) {
                 header
-                Spacer(minLength: 0)
-                HStack(spacing: 44 * scale) {
-                    disk(scale)
-                        .frame(width: 407 * scale, alignment: .leading)
-                    if showBee {
-                        VStack(spacing: 20 * scale) {
-                            Mascot().frame(width: 368 * scale, height: 287 * scale)
-                            Text("Küçük bir arı, büyük bir temizlik.")
-                                .font(.system(size: 19 * scale, weight: .medium))
-                                .foregroundStyle(.secondary)
+                if scan.session != nil {
+                    InspectionProgress(scan: scan)
+                } else if let report = scan.report {
+                    if report.completion == .completed {
+                        InspectionResults(scan: scan, report: report) { setup = true }
+                    } else {
+                        VStack(spacing: 18) {
+                            Image(systemName: "stop.circle").font(.largeTitle)
+                            Text(report.completion == .cancelled ? "Tarama durduruldu" : "Tarama tamamlanamadı")
+                                .font(.title.bold())
+                            Text("Dosyaların değişmedi.").foregroundStyle(.secondary)
+                            Button("Yeni tarama") { setup = true }.controlSize(.large)
+                        }.frame(maxHeight: .infinity)
+                    }
+                } else {
+                    Spacer(minLength: 0)
+                    HStack(spacing: 44 * scale) {
+                        disk(scale)
+                            .frame(width: 407 * scale, alignment: .leading)
+                        if showBee {
+                            VStack(spacing: 20 * scale) {
+                                Mascot().frame(width: 368 * scale, height: 287 * scale)
+                                Text("Küçük bir arı, büyük bir temizlik.")
+                                    .font(.system(size: 19 * scale, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
                 navigation
                     .padding(.bottom, 21)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -37,6 +55,13 @@ struct Home: View {
         .ignoresSafeArea(.container, edges: .top)
         .background(scheme == .dark ? Color(white: 0.105) : Color(red: 0.99, green: 0.98, blue: 0.965))
         .frame(minWidth: 790, minHeight: 520)
+        .sheet(isPresented: $setup) {
+            InspectionSetup(expert: mode == .expert) { request, sample in
+                setup = false
+                scan.start(request, sample: sample)
+            }
+        }
+        .onDisappear { scan.reset() }
         .sheet(item: $design) { design in Gallery(initial: design) }
         .task(id: phase) {
             guard phase == .active else { return }
@@ -80,34 +105,36 @@ struct Home: View {
 
             if let volume {
                 HStack(alignment: .firstTextBaseline, spacing: 10 * scale) {
-                    Text(Volume.format(volume.free)).font(.system(size: 60 * scale, weight: .bold))
+                    Text(Volume.format(volume.available)).font(.system(size: 60 * scale, weight: .bold))
                     Text("boş").font(.system(size: 40 * scale, weight: .medium)).foregroundStyle(.secondary)
                 }.lineLimit(1).minimumScaleFactor(0.6).padding(.top, 13 * scale)
                 GeometryReader { g in
                     Capsule().fill(Color.secondary.opacity(0.24))
                         .overlay(alignment: .leading) {
-                            Capsule().fill(Color.accentColor).frame(width: g.size.width * volume.fractionUsed)
+                            Capsule().fill(Color.accentColor).frame(width: g.size.width * (1 - Double(volume.available) / Double(volume.capacity)))
                         }.clipShape(Capsule())
                 }.frame(height: 12 * scale).padding(.top, 17 * scale).accessibilityHidden(true)
                 HStack {
-                    Text("\(Volume.format(volume.used)) kullanımda")
+                    Text("\(Volume.format(volume.capacity - volume.available)) kullanımda")
                     Spacer()
                     Text("\(Volume.format(volume.capacity)) toplam")
                 }.lineLimit(1).minimumScaleFactor(0.7).font(.system(size: 18 * scale, weight: .medium))
                     .foregroundStyle(.secondary).padding(.top, 14 * scale)
+                Text("Gerektiğinde kullanılabilir: \(Volume.format(volume.availableForImportantUsage))")
+                    .font(.callout).foregroundStyle(.secondary).padding(.top, 8)
             } else if failed {
                 Text("Disk bilgisi alınamadı. Yenile düğmesiyle tekrar dene.").padding(.top, 20)
             } else {
                 ProgressView().controlSize(.small).padding(.top, 20)
             }
 
-            Button { design = .scan } label: {
+            Button { setup = true } label: {
                 Label("Akıllı Tarama", systemImage: "magnifyingglass")
                     .font(.system(size: 23 * scale, weight: .semibold))
                     .padding(.horizontal, 30 * scale).frame(height: 61 * scale)
             }
             .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
-            .help("Tarama tasarımını önizle. Dosyalar taranmaz.")
+            .help("İncelenecek klasörleri seç veya örnek verilerle dene.")
             .padding(.top, 38 * scale)
             if mode == .expert {
                 Button { design = .expert } label: {
@@ -128,7 +155,7 @@ struct Home: View {
 
     private func tab(_ name: String, _ icon: String, _ target: Design?) -> some View {
         Button {
-            if let target { design = target } else { refresh() }
+            if let target { design = target } else { scan.reset(); refresh() }
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon).font(.system(size: 23))
@@ -137,7 +164,7 @@ struct Home: View {
                 .foregroundStyle(target == nil ? Color.accentColor : Color.primary.opacity(0.8))
                 .background(target == nil ? Color.accentColor.opacity(0.15) : .clear, in: Capsule())
                 .contentShape(Capsule())
-        }.buttonStyle(.plain).help(target == nil ? "Disk bilgisini yenile" : "\(name) tasarımını önizle")
+        }.buttonStyle(.plain).disabled(scan.session != nil).help(target == nil ? "Ana ekrana dön" : "\(name) tasarımını önizle")
     }
 }
 
@@ -158,6 +185,8 @@ extension View {
 // The sheet makes the boundary between live controls and design artwork explicit.
 struct Gallery: View {
     @Environment(\.dismiss) private var dismiss
+    @StateObject private var scan = Inspection()
+    @State private var setup = false
     @State private var design: Design
 
     init(initial: Design) { _design = State(initialValue: initial) }

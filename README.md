@@ -2,9 +2,9 @@
 
 *Küçük bir arı, büyük bir temizlik.*
 
-Arın is an open-source macOS disk cleanup project. This SwiftUI home preview reads the current volume capacity and offers theme and mascot settings. Scanning, cleanup and the other tools are design previews only.
+Arın is an open-source macOS disk cleanup project. This SwiftUI home preview reads the current volume capacity and offers theme and mascot settings. Smart Scan inspects selected folders in read-only mode. Cleanup is not enabled.
 
-**Proje durumu** · Arın’ın SwiftUI ana ekranı, kullanıcı klasörünün bulunduğu birimin kapasitesini ve boş alanını gösterir. Etkin pencerede bilgiler dakikada bir ve ⌘R ile yenilenir. ⌘, ile tema ve Bız ayarlarını açabilirsiniz. Akıllı Tarama ve diğer araçlar örnek görsellerle açılır. Bu sürüm klasörleri taramaz, dosya taşımaz veya silmez.
+**Proje durumu** · Arın’ın SwiftUI ana ekranı, kullanıcı klasörünün bulunduğu birimin kapasitesini ve boş alanını gösterir. Etkin pencerede bilgiler dakikada bir ve ⌘R ile yenilenir. ⌘, ile tema ve Bız ayarlarını açabilirsiniz. Akıllı Tarama ile seçtiğiniz klasörleri salt okunur tarayabilir veya örnek verilerle deneyebilirsiniz. Sonuçları arayabilir, ayrıntıları inceleyebilir ve seçimi gözden geçirebilirsiniz. Dosya taşıma veya silme yoktur. Disk haritası, Koruma ve Geçmiş hâlâ tasarım önizlemesidir.
 
 ![Arın'ın koyu temalı ana ekran tasarımı](docs/concepts/A2-dark.png)
 

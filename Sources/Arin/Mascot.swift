@@ -10,9 +10,10 @@ struct Mascot: View {
     @State private var greeting = false
     @State private var reset: Task<Void, Never>?
     var preview = false
+    var resting = false
 
     private var active: Bool {
-        !reduceMotion && phase == .active && motion != .off
+        !resting && !reduceMotion && phase == .active && motion != .off
     }
     private var floating: Bool { active && (motion == .lively || motion == .interactive) }
     private var interactive: Bool { active && motion == .interactive }
