@@ -6,22 +6,50 @@ struct ArinApp: App {
     @AppStorage("appearance") private var appearance = Appearance.system
     @State private var settings = false
 
+    #if ARIN_TEST_CENTER
+    @State private var center = true
+    #elseif DEBUG
+    @State private var center = false
+    #endif
+
     init() { StoredPreferences.migrate() }
 
     var body: some Scene {
         Window("Arın", id: "home") {
-            Home(settings: $settings)
-                .sheet(isPresented: $settings) { Preferences() }
-                .preferredColorScheme(appearance.scheme)
+            #if DEBUG || ARIN_TEST_CENTER
+            if center {
+                TestCenter { center = false }.preferredColorScheme(appearance.scheme)
+            } else {
+                home
+            }
+            #else
+            home
+            #endif
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         .defaultSize(width: 980, height: 636)
         .commands {
+            #if DEBUG || ARIN_TEST_CENTER
+            CommandMenu("Geliştirici") {
+                Button("Test Merkezi…") { center = true }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                    .disabled(settings || center)
+            }
+            #endif
             CommandGroup(replacing: .appSettings) {
                 Button("Ayarlar…") { settings = true }.keyboardShortcut(",", modifiers: .command)
+                    #if DEBUG || ARIN_TEST_CENTER
+                    .disabled(center)
+                    #endif
             }
         }
+    }
+
+    private var home: some View {
+        Home(settings: $settings)
+            .sheet(isPresented: $settings) { Preferences() }
+            .preferredColorScheme(appearance.scheme)
     }
 }
 
@@ -31,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
         if ScanProbe.isRequested { ScanProbe.run() }
         if MapProbe.isRequested { MapProbe.run() }
+        if SelfTestCommand.isRequested { SelfTestCommand.run() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
