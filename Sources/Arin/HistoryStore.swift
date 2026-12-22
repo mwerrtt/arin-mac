@@ -56,6 +56,17 @@ actor HistoryStore {
         return document.days.last { $0.volumeID == volumeID && $0.day == today }
     }
 
+    /// Measured days of one volume, oldest first, from the local day of `start` up to
+    /// but not including the local day of `end`. Times of day are ignored: to include
+    /// today, pass tomorrow. Days without a measurement are left out, not filled in.
+    func days(on volumeID: String, from start: Date, to end: Date) -> [VolumeDay] {
+        load()
+        let first = day(of: start), limit = day(of: end)
+        return document.days
+            .filter { $0.volumeID == volumeID && $0.day >= first && $0.day < limit }
+            .sorted { $0.day < $1.day }
+    }
+
     func issue() -> HistoryIssue? {
         load()
         return problem

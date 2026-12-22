@@ -192,6 +192,69 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(onDisk?.difference, 20)
     }
 
+    func testDaysReturnsOnlyTheChosenVolumeOldestFirst() async throws {
+        let store = open()
+        let start = clock.now
+        try await store.add(sample(100), on: "V")
+        try await store.add(sample(500), on: "W")
+        clock.advance(day)
+        try await store.add(sample(200), on: "V")
+        clock.advance(day)
+        try await store.add(sample(600), on: "W")
+        clock.advance(-3 * day)                                         // clock set back: saved last, still oldest
+        try await store.add(sample(50), on: "V")
+
+        let end = start + 3 * day
+        let chosen = await store.days(on: "V", from: start - day, to: end)
+        XCTAssertEqual(chosen.map(\.day), ["2027-01-14", "2027-01-15", "2027-01-16"])
+        XCTAssertEqual(chosen.map(\.first.available), [50, 100, 200])
+        let other = await store.days(on: "W", from: start - day, to: end)
+        XCTAssertEqual(other.map(\.day), ["2027-01-15", "2027-01-17"])
+        let unknown = await store.days(on: "X", from: start - day, to: end)
+        XCTAssertEqual(unknown, [])
+        let reopened = await open().days(on: "V", from: start - day, to: end)
+        XCTAssertEqual(reopened, chosen)
+    }
+
+    func testDaysIncludesStartAndExcludesEndByLocalDay() async throws {
+        clock.move(to: "Europe/Istanbul")                               // UTC+3, 11:00
+        let store = open()
+        let midnight = clock.now - 11 * hour
+        clock.advance(-11 * hour)                                       // 00:00 on the 15th
+        try await store.add(sample(1), on: "V")
+        clock.advance(day - 1)                                          // 23:59:59 on the 15th
+        try await store.add(sample(2), on: "V")
+        clock.advance(1)                                                // 00:00 on the 16th
+        try await store.add(sample(3), on: "V")
+
+        let only15 = await store.days(on: "V", from: midnight, to: midnight + day)
+        XCTAssertEqual(only15.map(\.day), ["2027-01-15"])
+        XCTAssertEqual(only15.first?.difference, 1)
+        // The time of day does not matter, only the local day.
+        let late = await store.days(on: "V", from: midnight + 20 * hour, to: midnight + day + 20 * hour)
+        XCTAssertEqual(late, only15)
+        let both = await store.days(on: "V", from: midnight, to: midnight + 2 * day)
+        XCTAssertEqual(both.map(\.day), ["2027-01-15", "2027-01-16"])
+        let sameDay = await store.days(on: "V", from: midnight, to: midnight + hour)
+        XCTAssertEqual(sameDay, [])
+        let reversed = await store.days(on: "V", from: midnight + 2 * day, to: midnight)
+        XCTAssertEqual(reversed, [])
+    }
+
+    func testDaysLeavesGapsAndTellsSingleSampleFromZeroChange() async throws {
+        let store = open()
+        let start = clock.now
+        try await store.add(sample(100), on: "V")                       // single measurement
+        clock.advance(3 * day)
+        try await store.add(sample(100), on: "V")
+        clock.advance(60)
+        try await store.add(sample(100), on: "V")                       // measured, no change
+
+        let days = await store.days(on: "V", from: start, to: start + 7 * day)
+        XCTAssertEqual(days.map(\.day), ["2027-01-15", "2027-01-18"])
+        XCTAssertEqual(days.map(\.difference), [nil, 0])
+    }
+
     func testMeasuresRealVolume() async throws {
         guard let (_, sample) = VolumeSample.measure(at: FileManager.default.temporaryDirectory) else {
             throw XCTSkip("Birimin kalıcı kimliği yok")
@@ -318,6 +381,13 @@ final class HistoryStoreTests: XCTestCase {
         try await store.add(sample(1), on: "V")
         let change: Void? = await changes.next()
         XCTAssertNotNil(change)
+        // A repeated measurement that is not written to disk yet is announced as well.
+        clock.advance(60)
+        try await store.add(sample(2), on: "V")
+        let repeated: Void? = await changes.next()
+        XCTAssertNotNil(repeated)
+        let days = await store.days(on: "V", from: clock.now, to: clock.now + day)
+        XCTAssertEqual(days.first?.difference, 1)
     }
 
     /// These codes are on users' disks.
