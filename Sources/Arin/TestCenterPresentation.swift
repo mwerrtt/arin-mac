@@ -13,6 +13,7 @@ extension SelfTestID {
         case .planHonoursNewProtection: "Sonradan eklenen koruma kuralları"
         case .planRefusesPartialScan: "Yarım taramadan plan oluşturulmaması"
         case .runSkipsLateChanges: "Plandan sonraki değişikliklerin algılanması"
+        case .cleanupSkipsUnverifiedDisk: "Diski doğrulanamayan öğenin atlanması"
         case .historySurvivesRelaunch: "Geçmişin yeniden açılışta okunması"
         case .historyMarksInterruptedRun: "Yarıda kalan işlemin işaretlenmesi"
         case .historySetsDamagedFileAside: "Bozuk kaydın ayrı tutulması"
