@@ -1,6 +1,6 @@
 # Arın | Kalıcı temizlik geçmişi
 
-**Durum** · Taslak, inceleme bekliyor · v0.2.x sonrası · [Çöp Sepeti oturumu (PR #8)](https://github.com/mwerrtt/arin-mac/pull/8) üzerine kurulur
+**Durum** · Kararlar alındı (bölüm 12) · v0.2.x sonrası · [Çöp Sepeti oturumu (PR #8)](https://github.com/mwerrtt/arin-mac/pull/8) üzerine kurulur
 
 Bu belge temizlik geçmişinin nasıl saklanacağını, geri almanın uygulama kapandıktan sonra nasıl çalışacağını ve Geçmiş ekranındaki bal kavanozu ölçümünü tanımlar. Kod içermez. Kararlar [PLAN.md](../../PLAN.md) ile uyumludur:
 
@@ -37,9 +37,10 @@ Geçmiş iki ayrı depodan oluşur. Ayrımın amacı, özetlerin hiçbir zaman y
 
 | Tip | Alanlar |
 | --- | --- |
-| `HistoryRun` | `id`, `startedAt`, `finishedAt`, `mode` (`moveToTrash`; dry-run kaydedilmez), `completion` (`completed` / `stopped` / `interrupted`), `appVersion`, `selected` (`Total`), `moved` (`Total`), `counts` (durum başına sayı), `volumes` (birim UUID'leri) |
-| `HistoryItem` | `runID`, `ticketID` (varsa), `category`, `reason`, `risk`, `logicalSize`, `allocatedSize`, `status` (dilden bağımsız kod), `restoreState` |
-| `VolumeSample` | `volumeID` (birim UUID'si), `takenAt`, `available`, `availableForImportantUsage`, `capacity`, `trigger` (`launch`, `refresh`, `beforeCleanup`, `afterCleanup`) |
+| `HistoryRun` | `id`, `startedAt`, `finishedAt`, `state` (`running` / `completed` / `stopped` / `interrupted`), `appVersion`, `volumes` (birim UUID'leri), `freeSpaceChange`, `items`. Seçilen ve taşınan toplamlar `items` üzerinden hesaplanır, ayrıca saklanmaz. Dry-run kaydedilmez. |
+| `HistoryItem` | `id` (rastgele), `category`, `reason`, `risk`, `logicalSize`, `allocatedSize`, `status` (dilden bağımsız kod); PR 2 ile `ticketID` ve `restoreState` |
+| `VolumeDay` | `volumeID` (birim UUID'si), `day` (yerel gün), `first`, `last` (`VolumeSample`) |
+| `VolumeSample` | `takenAt`, `available`, `availableForImportantUsage`, `capacity` |
 
 - **Kalıcı birim kimliği:** `volumeID` olarak `volumeUUIDStringKey` kullanılır. `ScanItem.ID` içindeki aygıt numarası (`st_dev`) yeniden başlatmada değişebilir, bu yüzden kalıcı kayıtlarda kullanılmaz.
 - **`restoreState`:** `inTrash`, `restored`, `restoredAsCopy`, `notInTrash`, `unknown`. Ekranda gösterilecek durumun kaynağıdır.
@@ -61,9 +62,9 @@ Geçmiş iki ayrı depodan oluşur. Ayrımın amacı, özetlerin hiçbir zaman y
 | **Konum** | Sandbox kapsayıcısında `Library/Application Support/Arin/History/` |
 | **Biçim** | Dış bağımlılık yok: depo başına bir JSON dosyası, `schemaVersion` alanıyla. Beklenen hacim küçük: yılda birkaç yüz oturum ve birkaç bin öğe. |
 | **Yazma** | Geçici dosyaya yazılır ve `rename` ile atomik olarak değiştirilir. Yazma tek bir `HistoryStore` aktörü üzerinden sıralanır. |
-| **Bozulma** | Okunamayan dosya `*.corrupt-<tarih>` adıyla kenara alınır, boş depoyla devam edilir ve arayüze "geçmiş okunamadı" bildirilir. Sessizce silinmez. |
+| **Bozulma** | Çözümlenemeyen dosya `*.corrupt-<kimlik>` adıyla kenara alınır, boş depoyla devam edilir ve arayüze "geçmiş okunamadı" bildirilir. Sessizce silinmez. Dosyaya erişilemiyorsa ya da dosya daha yeni bir Arın sürümünden kalmışsa yerinde bırakılır ve üzerine yazılmaz. |
 | **Sürüm geçişi** | `schemaVersion` artınca açılışta adım adım geçiş yapılır. Geçişten önce yedek alınır. |
-| **Saklama süresi** | Özetler varsayılan 90 gün. Kapanmış biletler (`restored`, `notInTrash`) 30 gün sonra silinir. `inTrash` biletler öğe Çöp Sepeti'nde kaldıkça tutulur. Süreler ayarlardan değiştirilebilir (açık soru 1). |
+| **Saklama süresi** | Özetler ve ölçümler varsayılan 90 gün. Kapanmış biletler (`restored`, `notInTrash`) 30 gün sonra silinir. İki süre de ayarlardan değiştirilebilir. `inTrash` biletler öğe Çöp Sepeti'nde kaldıkça tutulur; böyle bir bileti olan oturumun özeti de 90 gün dolsa bile silinmez, yoksa geri alma ekrandan ulaşılamaz olurdu. |
 
 SwiftData ve Core Data değerlendirildi. Veri hacmi küçük ve şema basit; JSON ile hem test hem şema geçişi daha kolay. Hacim büyürse SQLite'a geçiş `HistoryStore` arayüzü değişmeden yapılabilir.
 
@@ -74,12 +75,12 @@ Taşıma ile kayıt arasında uygulama kapanırsa öğe Çöp Sepeti'nde kalır 
 ```
 CleanupSession                        HistoryRecorder (aktör)
 ──────────────                        ───────────────────────
-oturum başlar           ──────────▶  HistoryRun(state: running) yaz, VolumeSample(beforeCleanup)
+oturum başlar           ──────────▶  HistoryRun(state: running) yaz, boş alanı ölç
 öğe doğrulandı          ──────────▶  RestoreTicket(state: pending, original, yer imi) yaz
 trashItem başarılı      ──────────▶  bileti güncelle: trashed, state: inTrash
 trashItem başarısız     ──────────▶  bileti sil, HistoryItem(status: failed)
 atlandı / iptal         ──────────▶  HistoryItem(status: skipped / cancelled)
-oturum biter            ──────────▶  HistoryRun(completion), VolumeSample(afterCleanup)
+oturum biter            ──────────▶  HistoryRun(state, freeSpaceChange), boş alanı ölç
 ```
 
 - **Kaydedici:** `HistoryRecorder`, `CleanupSession`'ın olaylarını dinler. Oturum kodu geçmişten habersiz kalır, testlerde kaydedici çıkarılabilir.
@@ -124,12 +125,14 @@ Geri alma, PR #8'deki `TrashRestorer` ile aynı kuralları kullanır:
 
 | Kural | Uygulama |
 | --- | --- |
-| Ölçüm anları | Açılışta, ana ekranın dakikalık yenilemesinde (en fazla 15 dakikada bir kaydedilir), her temizlikten hemen önce ve hemen sonra |
+| Ölçüm anları | Açılışta, ana ekranın dakikalık yenilemesinde, her temizlikten hemen önce ve hemen sonra |
+| Saklanan | Birim ve gün başına yalnız ilk ve son ölçüm. Son ölçüm bellekte hep günceldir, diske en fazla 15 dakikada bir yazılır |
 | Gün sınırı | Kullanıcının yerel takvimi. Gün değişince yeni gün ilk ölçümle başlar |
 | Karşılaştırma | Aynı `volumeID` için günün ilk ve son `available` değeri |
+| Kapasite değişimi | Birimin kapasitesi gün içinde değişirse karşılaştırma o andan yeniden başlar |
 | Kutlama | Fark pozitifse ve günde en az iki ölçüm varsa. Eksik ölçüm veya negatif fark: kutlama yok, sayı olduğu gibi gösterilir |
 | Ayrı tutulan değerler | Seçilen boyut, Çöp Sepeti'ne taşınan boyut ve ölçülen boş alan değişimi hiçbir zaman toplanmaz ya da birbirinin yerine kullanılmaz |
-| Purgeable alan | Ana sayı temizlenebilir alan hariç `available` üzerinden hesaplanır. `availableForImportantUsage` ayrıca saklanır; ana ekranla tutarlılık açık soru 3'te |
+| Purgeable alan | Kavanoz gerçek boş alanı, yani temizlenebilir alan hariç `available` değerini kullanır. `availableForImportantUsage` yalnız bilgi olarak saklanır |
 
 Not: Çöp Sepeti'ne taşımak alan açmaz. Kavanoz, kullanıcı Çöp Sepeti'ni boşalttıktan sonraki ölçümde dolar. Arayüz bunu "Çöp Sepeti boşaltıldığında alan açılır" diye açıklamalı.
 
@@ -137,7 +140,7 @@ Not: Çöp Sepeti'ne taşımak alan açmaz. Kavanoz, kullanıcı Çöp Sepeti'ni
 
 - **Özetler:** Yol, dosya adı veya kullanıcı adı yok; yalnız kategori, neden, boyut ve durum kodları.
 - **Geri alma deposu:** Şifreli. Geçmiş silindiğinde depo, Keychain anahtarı ve yer imleri birlikte silinir.
-- **"Geçmişi sil":** Hem özetleri hem biletleri siler. Çöp Sepeti'ndeki öğeler yerinde kalır, ama artık Arın'dan geri alınamaz; arayüz bunu onaydan önce söyler.
+- **"Geçmişi sil":** Hem özetleri hem biletleri siler. Çöp Sepeti'ndeki öğeler yerinde kalır, ama artık Arın'dan geri alınamaz. Onay penceresi bunu açıkça belirtir; Finder'daki "Geri Koy" bundan etkilenmez.
 - **Günlükler ve hata raporları:** Yollar `~/…/<kategori>` biçiminde maskelenir. Ağ yok, telemetri yok, dışa aktarma yok.
 - **Testler:** Yalnız geçici dizinde sentetik veri kullanılır. Kullanıcının gerçek Çöp Sepeti ve Keychain'i otomatik testlerde kullanılmaz; Keychain için sahte bir anahtar sağlayıcı kullanılır.
 
@@ -145,14 +148,13 @@ Not: Çöp Sepeti'ne taşımak alan açmaz. Kavanoz, kullanıcı Çöp Sepeti'ni
 
 ```swift
 actor HistoryStore {
-    func runs(limit: Int) -> [HistoryRun]                 // en yeni önce
-    func items(in run: HistoryRun.ID) -> [HistoryItem]
+    func runs(limit: Int) -> [HistoryRun]                 // en yeni önce, öğeleriyle
     func today(on volume: String) -> DailyChange?         // ilk/son ölçüm ve fark, yoksa nil
     func restorable(in run: HistoryRun.ID) async -> [RestoreCandidate]   // 6.2 denetiminden geçenler
     func restore(_ tickets: [RestoreTicket.ID],
                  decide: @Sendable (RestoreConflict) async -> RestoreDecision) async -> RestoreResult
-    func deleteAll() async throws
-    var changes: AsyncStream<HistoryChange> { get }       // liste güncellemeleri
+    func deleteAll() throws
+    func changes() -> AsyncStream<Void>                   // her değişiklikte; yeniden oku
 }
 ```
 
@@ -174,16 +176,18 @@ Testler PR #8'deki gibi sahte `TrashService`, sahte anahtar sağlayıcı ve geç
 
 ## 11. Önerilen PR'lar
 
-1. **Özet deposu ve ölçümler:** `HistoryStore`, `HistoryRun`, `HistoryItem`, `VolumeSample`, `HistoryRecorder`. Geri alma yok.
+1. **Özet deposu ve ölçümler:** `HistoryStore`, `HistoryRun`, `HistoryItem`, `VolumeSample`. Geri alma yok. Oturum olaylarını depoya bağlayan `HistoryRecorder`, PR #8 birleştikten sonra eklenir.
 2. **Geri alma biletleri:** Şifreli depo, yer imleri, `willMove` kancası, açılışta uzlaştırma, yeniden açılış sonrası geri alma. `bookmarks.app-scope` izni bu PR'da.
 3. **Arayüz:** Geçmiş ekranı, bal kavanozu, "Geçmişi sil" onayı (SwiftUI ekibi).
 
 PR 2, test hesabındaki `--trash-probe` sonucunu bekler (bkz. 6.1).
 
-## 12. Açık sorular
+## 12. Kararlar
 
-1. Saklama süreleri 90 ve 30 gün olarak uygun mu, ayarlardan değiştirilebilsin mi?
-2. Çöp Sepeti'ne erişim yoksa (6.1) Finder'daki "Geri Koy"a yönlendirme kabul edilebilir mi?
-3. Bal kavanozunun ana sayısı `available` mı olsun, ana ekranla aynı biçimde `availableForImportantUsage` mı?
-4. Geri alma deposunun Keychain ile şifrelenmesi gerekli mi, yoksa sandbox kapsayıcısı yeterli mi?
-5. "Geçmişi sil" Çöp Sepeti'ndeki öğeler için ayrı bir uyarı göstersin mi, yoksa tek onay yeterli mi?
+1. **Saklama:** Özetler 90 gün, kapanmış geri alma kayıtları 30 gün; ikisi de ayarlardan değiştirilebilir. Aktif geri alma kayıtları öğe Çöp Sepeti'nde kaldığı sürece korunur.
+2. **Sandbox erişimi yoksa:** Kullanıcı Finder'daki "Geri Koy" seçeneğine yönlendirilir.
+3. **Bal kavanozu:** Aynı gün ve aynı disk üzerindeki gerçek boş alan (`available`) değişimi kullanılır.
+4. **Geri alma deposu:** Keychain destekli şifrelemeyle saklanır.
+5. **"Geçmişi sil":** Onay, Arın üzerinden geri alma imkânının kaybolacağını açıkça belirtir.
+
+Bekleyen tek konu, test hesabındaki `--trash-probe` sonucu (bkz. 6.1).
