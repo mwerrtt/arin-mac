@@ -47,6 +47,8 @@ Geçmiş iki ayrı depodan oluşur. Ayrımın amacı, özetlerin hiçbir zaman y
 
 ### 3.2 Geri alma deposu (korumalı)
 
+> Anahtar, dosya düzeni, yer imleri ve kurtarma için ayrıntılı öneri: [restore-store.md](restore-store.md). Onaylanırsa bölüm 4'teki "depo başına bir dosya" kararı bu depo için kayıt başına dosya olarak değişir.
+
 | Tip | Alanlar |
 | --- | --- |
 | `RestoreTicket` | `id`, `runID`, `itemKind` (dosya/klasör), `original` (yol), `originalFolderBookmark` (güvenlik kapsamlı yer imi), `trashed` (yol), `trashedBookmark` (varsa), `volumeID`, `inode`, `fingerprint` (`ItemFingerprint`), `movedAt`, `state`, `stateCheckedAt` |

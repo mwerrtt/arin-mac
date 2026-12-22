@@ -4,6 +4,8 @@
 
 Bu aşama **veri modeli, karar kuralları ve bağlı disk bilgisidir**. Klasör açma, diske yazma, şifreleme, yer imi ve gerçek taşıma içermez; yeni izin gerektirmez. Bunlar test hesabındaki `--trash-probe` sonucundan sonra eklenecek.
 
+Depo, şifreleme ve yer imleri: [restore-store.md](restore-store.md) (G48–G70).
+
 ## 1. Model
 
 `Sources/Arin/RestoreTicket.swift` (kararlar) ve `Sources/Arin/RestoreVolumes.swift` (diskler):
