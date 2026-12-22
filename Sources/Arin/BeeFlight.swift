@@ -23,13 +23,14 @@ enum BeePose: String, CaseIterable {
 struct BeeSprite: NSViewRepresentable {
     let pose: BeePose
     let playing: Bool
+    var previewMotion: Motion? = nil
     @AppStorage("motion") private var motion = Motion.lively
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var phase
 
     func makeNSView(context: Context) -> BeePlayer { BeePlayer(frame: .zero) }
     func updateNSView(_ view: BeePlayer, context: Context) {
-        view.configure(pose, motion: motion, playing: playing && !reduced && phase == .active)
+        view.configure(pose, motion: previewMotion ?? motion, playing: playing && !reduced && phase == .active)
     }
     static func dismantleNSView(_ view: BeePlayer, coordinator: ()) { view.stop() }
 }
