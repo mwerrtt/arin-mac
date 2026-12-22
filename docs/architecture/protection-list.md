@@ -1,10 +1,10 @@
 # Kalıcı koruma listesi: mimari
 
-Durum: **öneri, inceleme bekliyor.** Bu belge kod içermez. Depo kuralları için temel, [PR #23](https://github.com/mwerrtt/arin-mac/pull/23)'teki şifreli geri alma deposu belgesidir (`restore-store.md`).
+Durum: **ekip kararları alındı (bölüm 11), belge inceleme bekliyor.** Bu belge kod içermez. Depo kuralları için temel, [PR #23](https://github.com/mwerrtt/arin-mac/pull/23)'teki şifreli geri alma deposu belgesidir (`restore-store.md`).
 
 ## 1. Özet
 
-Bugün koruma listesi yalnız Arın açıkken geçerlidir: arayüz yolları bellekte tutar ve `ScanRequest.excluded` ile taramaya verir. Kalıcı liste için öneri:
+Bugün koruma listesi yalnız Arın açıkken geçerlidir: arayüz yolları bellekte tutar ve `ScanRequest.excluded` ile taramaya verir. Kalıcı liste için kararlar:
 
 - Liste geçmişten **ayrı** bir depodur. "Geçmişi sil" koruma listesini silmez.
 - Bir öğe **yoluyla veya kimliğiyle** eşleşirse korunur. Şüphede kalınan her durumda koruma sürer.
@@ -200,15 +200,15 @@ Hepsi geçici klasör, sahte anahtar ve sahte disk kimliğiyle çalışır.
 | K21 | Yeni sürümün yazdığı liste | Dokunulmaz, gerçek taşıma başlamaz |
 | K22 | Sembolik bağlantı ekleme | Reddedilir |
 
-## 11. Karar bekleyenler
+## 11. Ekip kararları
 
-| No | Soru | Öneri |
-| --- | --- | --- |
-| 1 | "Geçmişi sil" koruma listesini de silsin mi? | Hayır; ayrı "Koruma listesini sıfırla" |
-| 2 | Liste okunamıyorsa gerçek taşıma dursun mu? | Evet; tarama ve prova sürer |
-| 3 | Taşınan klasör yeni yerinde de korunsun mu? | Evet, aynı diskte |
-| 4 | Aynı yolda yeniden oluşturulan klasör korunsun mu? | Evet, bildirerek |
-| 5 | Kaydedilemeyen ekleme oturumda geçerli olsun mu? | Evet, uyarıyla |
+| No | Konu | Karar | Bölüm |
+| --- | --- | --- | --- |
+| 1 | "Geçmişi sil" | Koruma listesini silmez. Liste için ayrı "Koruma listesini sıfırla" vardır | 6, 8 |
+| 2 | Liste okunamıyor | Gerçek taşıma başlamaz; tarama, disk haritası ve prova sürer | 6.2 |
+| 3 | Klasör aynı diskte taşındı | Yeni yerinde de korunur | 5 |
+| 4 | Aynı yolda yeniden oluşturulan klasör | Korunur ve kullanıcıya bildirilir | 5 |
+| 5 | Kaydedilemeyen ekleme | Arın kapanana kadar uyarıyla geçerli kalır | 6.1 |
 
 ## 12. Önerilen PR'lar
 
