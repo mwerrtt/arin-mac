@@ -57,12 +57,20 @@ struct HistoryTrend: View {
     let disk: String
     @State private var period = HistoryPeriod.week
     @State private var selection: Date?
+    @State private var expanded = false
+    @State private var hovered: Date?
     @AppStorage("showBee") private var showBee = true
-    private var today: VolumeDay? { days.last.flatMap { Calendar.current.isDateInToday($0.first.takenAt) ? $0 : nil } }
+    @AppStorage("beeTalk") private var talk = BeeTalk.important
+    static func measurement(in days: [VolumeDay], for date: Date) -> VolumeDay? {
+        days.last { Calendar.current.isDate($0.first.takenAt, inSameDayAs: date) }
+    }
 
     var body: some View {
         let points = HistoryPoint.series(period, days: days, now: Date())
         let focus = points.first { $0.date == selection } ?? points.last
+        let date = focus?.date ?? Date()
+        let measurement = Self.measurement(in: days, for: date)
+        let change = measurement?.difference
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("Boş alan · \(disk)", systemImage: "internaldrive").font(.headline).lineLimit(1)
@@ -73,20 +81,20 @@ struct HistoryTrend: View {
             }
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Bugünkü değişim").foregroundStyle(.secondary)
-                    Text(HistoryDisplay.delta(today?.difference)).font(.system(size: 30, weight: .bold))
+                    Text(HistoryDisplay.groupTitle(date)).foregroundStyle(.secondary)
+                    Text(HistoryDisplay.delta(change)).font(.system(size: 30, weight: .bold))
                         .lineLimit(1).minimumScaleFactor(0.7)
-                    if let today {
+                    if let today = measurement {
                         Text(today.last == nil ? "İkinci ölçüm bekleniyor" : "\(Volume.format(today.first.available)) → \(Volume.format(today.last!.available))")
                             .font(.caption).foregroundStyle(.secondary)
                     } else { Text("Ölçüm bekleniyor").font(.caption) }
                 }.frame(width: 160, alignment: .leading)
-                if showBee { HistoryJar(bytes: today?.difference) }
+                if showBee { HistoryJar(bytes: change, expand: { expanded = true }).id(HistoryPoint.key(date, .current)) }
                 VStack(spacing: 4) {
                     HStack {
                         Text(period == .day ? "Ölçülen boş alan" : "Günlük değişim")
                         Spacer()
-                        if let focus { Text(description(focus)).bold().monospacedDigit() }
+                        if let focus = points.first(where: { $0.date == hovered }) ?? focus { Text(description(focus)).bold().monospacedDigit() }
                     }.font(.caption)
                     if points.isEmpty {
                         Text("Ölçüm bekleniyor").foregroundStyle(.secondary).frame(height: 65)
@@ -95,11 +103,61 @@ struct HistoryTrend: View {
                     }
                 }
             }
-            Text("Diğer uygulamalar da boş alanı etkiler.     —  Eksik ölçüm      •  Değişim yok")
+            Text(showBee && talk.speaks(important: (change ?? 0) > 0) && (change ?? 0) > 0
+                 ? "Bız · Boş alan arttı! Çöp Sepeti’ne taşınan boyut ayrıca eklenmez.     —  Eksik ölçüm      •  Değişim yok"
+                 : "Diğer uygulamalar da boş alanı etkiler.     —  Eksik ölçüm      •  Değişim yok")
                 .foregroundStyle(.secondary).font(.caption)
         }.padding(.horizontal, 18).padding(.vertical, 12)
             .background(.orange.opacity(0.075), in: RoundedRectangle(cornerRadius: 18))
-            .onChange(of: period) { _, _ in selection = nil }
+            .onChange(of: period) { _, _ in selection = nil; hovered = nil }
+            .sheet(isPresented: $expanded) {
+                jarDetails(date: date, measurement: measurement, points: points, focus: focus)
+            }
+    }
+
+    func jarDetails(date: Date, measurement: VolumeDay?, points: [HistoryPoint], focus: HistoryPoint?) -> some View {
+        let change = measurement?.difference
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Bal kavanozu").font(.largeTitle.bold())
+                Spacer()
+                Text(disk).foregroundStyle(.secondary)
+                Button("Kapat") { expanded = false }.keyboardShortcut(.cancelAction)
+            }
+            HStack(spacing: 16) {
+                HistoryJar(bytes: change).id(HistoryPoint.key(date, .current))
+                    .scaleEffect(1.8).frame(width: 240, height: 198)
+                VStack(alignment: .leading, spacing: 9) {
+                    Text(HistoryDisplay.groupTitle(date) + " · Boş alan değişimi").font(.headline)
+                    Text(HistoryDisplay.delta(change)).font(.system(size: 40, weight: .bold))
+                        .foregroundStyle((change ?? 0) > 0 ? Color.orange : Color.primary)
+                    if let measurement {
+                        Text("İlk ölçüm  " + Volume.format(measurement.first.available))
+                        if let last = measurement.last {
+                            Text("Son ölçüm  " + Volume.format(last.available))
+                        } else { Text("İkinci ölçüm bekleniyor") }
+                    } else { Text("Bu gün için ölçüm yok.") }
+                    if talk.speaks(important: true), let change, change > 0 {
+                        Label("Boş alanın " + Volume.format(change) + " arttı!", systemImage: "bubble.left.fill")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Spacer()
+            }.background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 20))
+            HStack {
+                Text(period == .day ? "Ölçülen boş alan" : "Günlük değişim").font(.headline)
+                Spacer()
+                if let point = points.first(where: { $0.date == hovered }) ?? focus {
+                    Text(description(point)).foregroundStyle(.secondary)
+                }
+                Picker("Dönem", selection: $period) {
+                    ForEach(HistoryPeriod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+            if !points.isEmpty { bars(points, focus: focus) }
+            Text("Aynı diskin ilk ve son ölçümü karşılaştırılır. Çöp Sepeti’ne taşınan boyut ayrıca eklenmez.")
+                .foregroundStyle(.secondary).font(.callout)
+        }.padding(24).frame(width: 704, height: 480)
     }
 
     private func label(_ point: HistoryPoint) -> String {
@@ -127,7 +185,7 @@ struct HistoryTrend: View {
                                 Circle().fill(Color.secondary).frame(width: 5, height: 5)
                             } else {
                                 RoundedRectangle(cornerRadius: 3)
-                                    .fill((bytes > 0 ? Color.accentColor : Color.orange).gradient)
+                                    .fill((bytes > 0 ? Color.orange : Color.purple).gradient)
                                     .frame(maxWidth: daily ? 52 : 28).frame(height: height)
                                     .offset(y: (daily ? 23 : 0) + (bytes < 0 ? height/2 : -height/2))
                             }
@@ -135,8 +193,12 @@ struct HistoryTrend: View {
                             .background(focus?.date == point.date ? Color.primary.opacity(0.09) : .clear,
                                         in: RoundedRectangle(cornerRadius: 4))
                             .contentShape(Rectangle())
-                    }.buttonStyle(.plain).help(description(point)).accessibilityLabel(description(point))
-                        .onHover { if $0 { selection = point.date } }
+                    }.buttonStyle(.plain)
+                        .onHover { inside in
+                            if inside { hovered = point.date } else if hovered == point.date { hovered = nil }
+                        }
+                        .help(description(point)).accessibilityLabel(description(point))
+
                 }
             }
             HStack {
@@ -150,42 +212,72 @@ struct HistoryTrend: View {
 
 struct HistoryJar: View {
     let bytes: Int64?
+    var expand: (() -> Void)? = nil
     @AppStorage("motion") private var motion = Motion.lively
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var celebrating = false
+    @Environment(\.scenePhase) private var phase
     @State private var pulse = 0
+    @State private var frame = 0
+    @State private var dropping = false
+    @State private var celebrating = false
+
     static func fill(_ bytes: Int64?) -> Double {
         let gain = Double(max(0, bytes ?? 0))
         return gain / (gain + 1_000_000_000)
     }
+
+    static func level(_ bytes: Int64?) -> Int {
+        guard let bytes, bytes > 0 else { return 0 }
+        return max(1, Int((fill(bytes) * 12).rounded()))
+    }
+
+    private static let images: [NSImage?] = (0...12).map { i in
+        Bundle.assets.url(forResource: "level\(i)", withExtension: "png", subdirectory: "Honey")
+            .flatMap { NSImage(contentsOf: $0) }
+    }
+
     var body: some View {
-        let animated = !reduced && motion != .off
-        let active = celebrating && animated
-        let positive = (bytes ?? 0) > 0
-        Button { pulse += 1 } label: {
-            ZStack(alignment: .bottomLeading) {
-                Image(nsImage: Artwork.load("HistoryBee") ?? Artwork.bee).resizable().scaledToFit()
-                    .frame(width: 110, height: 110).offset(y: active ? -6 : 0)
-                    .rotationEffect(.degrees(active ? -10 : 0))
-                RoundedRectangle(cornerRadius: 8).fill(.thinMaterial)
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(.orange.gradient).frame(height: 23 * Self.fill(bytes))
-                    }.clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary))
-                    .overlay(alignment: .top) { Capsule().fill(.brown).frame(width: 21,height: 5).offset(y: -3) }
-                    .frame(width: 24,height: 25).offset(x: 36, y: active ? -25 : -16)
-                if celebrating {
-                    Image(systemName: "sparkles").foregroundStyle(.yellow).font(.title2).offset(x: 3,y: -52)
+        let target = Self.level(bytes)
+        let animated = !reduced && motion != .off && phase == .active && target > 0
+        let level = animated && celebrating ? min(target,frame) : target
+        Button { if let expand { expand() } else if animated { pulse += 1 } } label: {
+            ZStack {
+                if let image = Self.images[level] {
+                    Image(nsImage: image).resizable().scaledToFit().frame(width: 113,height: 113)
+                        .offset(x: -12, y: -3)
                 }
-            }.frame(width: 110, height: 96).animation(animated ? .spring(duration: 0.38) : nil, value: celebrating)
-        }.buttonStyle(.plain).disabled(!positive)
-        .help("Bal seviyesi bugünkü artışı gösterir. 1 GB artışta kavanoz yarı doludur.")
-        .accessibilityLabel("Bız ile kutla").accessibilityValue(HistoryDisplay.delta(bytes))
-        .task(id: pulse) {
-            guard pulse > 0 else { return }
-            celebrating = true
-            do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
+                if animated && celebrating {
+                    Image(systemName: "drop.fill").foregroundStyle(.orange.gradient)
+                        .offset(x: -12, y: dropping ? -7 : -47)
+                        .opacity(dropping ? 0 : 1)
+                        .animation(.easeIn(duration: 0.38), value: dropping)
+                }
+                BeeSprite(pose: target > 0 ? .joy : .wait, playing: animated && celebrating)
+                    .frame(width: 64, height: 64)
+                    .offset(x: 36, y: animated && celebrating ? -27 : -17)
+                    .animation(animated ? .spring(duration: 0.4) : nil, value: celebrating)
+            }.frame(width: 136,height: 96)
+        }.buttonStyle(.plain).allowsHitTesting(expand != nil || animated)
+        .help("Bal seviyesi seçilen günün boş alan artışını gösterir. 1 GB artışta kavanoz yarı doludur.")
+        .accessibilityLabel("Bal kavanozu").accessibilityValue(HistoryDisplay.delta(bytes))
+        .task(id: [target, pulse, animated ? 1 : 0]) {
             celebrating = false
+            dropping = false
+            guard animated else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(120))
+                frame = motion == .calm ? target : 0
+                celebrating = true
+                try await Task.sleep(for: .milliseconds(70))
+                dropping = true
+                try await Task.sleep(for: .milliseconds(250))
+                while frame < target {
+                    try await Task.sleep(for: .milliseconds(44))
+                    frame += 1
+                }
+                try await Task.sleep(for: .milliseconds(420))
+                celebrating = false
+            } catch { return }
         }
     }
 }
