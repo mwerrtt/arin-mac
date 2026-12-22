@@ -280,12 +280,14 @@ struct DiskMapBuilder {
     mutating func report(_ issue: ScanIssue, in parent: DiskNode.ID? = nil) {
         guard let parent else { return issues.append(issue) }
         markPartial(parent)
-        guard drafts[parent.rawValue].isProtected, let location = drafts[parent.rawValue].location else {
-            return issues.append(issue)
-        }
-        // Do not reveal what is inside a protected folder.
-        let outer = ScanIssue(kind: issue.kind, location: location)
-        if !issues.contains(outer) { issues.append(outer) }
+        guard drafts[parent.rawValue].isProtected else { return issues.append(issue) }
+        // Never reveal what is inside a protected folder. Use its own location, or that
+        // of the nearest folder above it; without any, the folder is only marked partial.
+        var outer: Int? = parent.rawValue
+        while let index = outer, drafts[index].location == nil { outer = drafts[index].parent }
+        guard let location = outer.flatMap({ drafts[$0].location }) else { return }
+        let hidden = ScanIssue(kind: issue.kind, location: location)
+        if !issues.contains(hidden) { issues.append(hidden) }
     }
 
     /// For a folder that was not finished. Folders above it become partial, too.

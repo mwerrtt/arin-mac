@@ -51,7 +51,8 @@ struct SampleDiskMapEngine: DiskMapEngine {
                 // Ends early when cancelled; the next round then returns.
                 if stepDelay > .zero { try? await Task.sleep(for: stepDelay) }
             }
-            return builder.finish(.completed)
+            // The user may have cancelled during the last pause.
+            return builder.finish(Task.isCancelled ? .cancelled : .completed)
         }
     }
 

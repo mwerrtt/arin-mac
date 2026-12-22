@@ -120,6 +120,24 @@ final class DiskMapTests: XCTestCase {
         XCTAssertEqual(map.issues, [ScanIssue(kind: .permissionDenied, location: url("Arşiv"))])
     }
 
+    func testProtectedFolderWithoutLocationNeverRevealsWhatIsInside() throws {
+        var builder = DiskMapBuilder(volume: volume())
+        let home = builder.add("ornek", at: url(""))
+        let nested = builder.add("Arşiv", at: nil, in: home, isProtected: true)
+        let alone = builder.add("Kasa", at: nil, isProtected: true)
+        for (parent, folder) in [(nested, "Arşiv"), (alone, "Kasa")] {
+            builder.add("Gizli", at: url(folder + "/Gizli"), in: parent, access: .denied)
+            builder.report(ScanIssue(kind: .readFailed, location: url(folder + "/Gizli 2")), in: parent)
+        }
+        let map = builder.finish(.completed)
+        XCTAssertFalse(map.issues.contains { $0.location.path(percentEncoded: false).contains("Gizli") })
+        // The nearest folder above that has a location stands in; without one there is no issue.
+        XCTAssertEqual(map.issues, [ScanIssue(kind: .permissionDenied, location: url("")),
+                                    ScanIssue(kind: .readFailed, location: url(""))])
+        XCTAssertEqual(try node("Arşiv", in: map).access, .partial)
+        XCTAssertEqual(try node("Kasa", in: map).access, .partial)
+    }
+
     // MARK: Sample engine
 
     func testEverySampleScenarioIsConsistent() async throws {
@@ -230,5 +248,30 @@ final class DiskMapTests: XCTestCase {
         XCTAssertEqual(map.completion, .cancelled)
         XCTAssertEqual(map.roots.first?.access, .partial)
         XCTAssertEqual(map.summary.unmeasured, 360 * gb)
+    }
+
+    func testCancelDuringLastDelayIsNotReportedAsCompleted() async throws {
+        // Held in a variable: a released session stops.
+        let counting = SampleDiskMapEngine(scenario: .unmeasured, stepDelay: .zero).start(DiskMapRequest())
+        var steps = 0
+        for await event in counting.events {
+            if case .progress = event { steps += 1 }
+        }
+        let complete = await counting.map
+        XCTAssertEqual(complete.completion, .completed)
+
+        let session = SampleDiskMapEngine(scenario: .unmeasured, stepDelay: .milliseconds(250)).start(DiskMapRequest())
+        var seen = 0
+        var finished: DiskMap?
+        for await event in session.events {
+            switch event {
+            case .progress:
+                seen += 1
+                if seen == steps { await session.cancel() }
+            case let .finished(map): finished = map
+            }
+        }
+        XCTAssertEqual(seen, steps)
+        XCTAssertEqual(finished?.completion, .cancelled)
     }
 }
