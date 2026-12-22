@@ -133,11 +133,17 @@ final class RestoreTicketTests: XCTestCase {
 
     private struct UnexpectedDiscard: Error {}
 
+    private static func startup(_ id: String) -> StartupVolume? {
+        .verified(system: .init(mountPoint: "/", id: id, isRoot: true, ownID: "system"),
+                  data: .init(mountPoint: "/System/Volumes/Data", id: id, isRoot: true, ownID: id))
+    }
+
     /// Checks one ticket on the given days after `start`.
-    private func check(_ ticket: RestoreTicket, on days: [(Double, RestoreEvidence)], limit: Int?) throws -> RestoreTicket {
+    private func check(_ ticket: RestoreTicket, on days: [(Double, RestoreEvidence)], limit: Int?,
+                       startup: StartupVolume? = RestoreTicketTests.startup("V")) throws -> RestoreTicket {
         try days.reduce(ticket) { ticket, step in
             guard case let .keep(updated) = RestoreCheck.update(ticket, with: step.1, at: start + step.0 * day,
-                                                                unverifiedDays: limit) else {
+                                                                startup: startup, unverifiedDays: limit) else {
                 throw UnexpectedDiscard()
             }
             return updated
@@ -186,7 +192,8 @@ final class RestoreTicketTests: XCTestCase {
         XCTAssertEqual(RestoreRetention.agreedUnverifiedDays, 90)
         var ticket = inTrash()
         for days in [0.0, 1000] {
-            guard case let .keep(updated) = RestoreCheck.update(ticket, with: blocked, at: start + days * day) else { return XCTFail() }
+            guard case let .keep(updated) = RestoreCheck.update(ticket, with: blocked, at: start + days * day,
+                                                                startup: Self.startup("V")) else { return XCTFail() }
             ticket = updated
         }
         XCTAssertEqual(ticket.state, .accessDenied)
@@ -196,7 +203,30 @@ final class RestoreTicketTests: XCTestCase {
         var ticket = inTrash()
         XCTAssertFalse(ticket.change(to: .expiredUnverified, at: later))
         XCTAssertEqual(ticket.state, .inTrash)
-        XCTAssertFalse(RestoreRetention.isExpired(ticket, days: 1, now: start + 1000 * day))
+        XCTAssertFalse(RestoreRetention.isExpired(ticket, days: 1, startup: Self.startup("V"), now: start + 1000 * day))
+    }
+
+    /// The startup disk is another one, or could not be verified.
+    func testOnlyTheVerifiedStartupDiskExpires() throws {                   // G38, G39
+        for startup in [Self.startup("W"), nil] {
+            let refused = try check(inTrash(), on: [(0, blocked), (90, blocked), (1000, blocked)], limit: 90, startup: startup)
+            XCTAssertEqual(refused.state, .accessDenied)
+            XCTAssertNil(refused.closedAt)
+            XCTAssertEqual(RestoreCheck.offer(for: refused, with: blocked), .finder)
+            XCTAssertEqual(RestoreRetention.kept([refused], days: 30, now: start + 1000 * day), [refused])
+        }
+        XCTAssertEqual(try check(inTrash(), on: [(0, blocked), (90, blocked)], limit: 90).state, .expiredUnverified)
+    }
+
+    func testOtherDisksStillCloseByWhatIsSeen() throws {                    // G40
+        let external = Self.startup("W")
+        for (evidence, state) in [(look(original: .sameItem, trash: .absent), RestoreTicket.State.restored),
+                                  (look(original: .free, trash: .absent), .notInTrash)] {
+            let ticket = try check(inTrash(), on: [(0, blocked), (50, .volumeOffline), (400, evidence)], limit: 90, startup: external)
+            XCTAssertEqual(ticket.state, state)
+            XCTAssertEqual(ticket.closedAt, start + 400 * day)
+            XCTAssertEqual(RestoreRetention.kept([ticket], days: 30, now: start + 431 * day), [])
+        }
     }
 
     // MARK: Volume not connected

@@ -2,16 +2,18 @@
 
 **Durum** · Taslak, ekip incelemesi bekliyor · Geçmiş mimarisinin ([PR #9](https://github.com/mwerrtt/arin-mac/pull/9)) 3.2, 5 ve 6. bölümlerini ayrıntılandırır
 
-Bu aşama yalnız **veri modeli ve karar kurallarıdır**. Diske yazma, şifreleme, yer imi ve gerçek taşıma içermez; yeni izin gerektirmez. Bunlar test hesabındaki `--trash-probe` sonucundan sonra eklenecek.
+Bu aşama **veri modeli, karar kuralları ve bağlı disk bilgisidir**. Klasör açma, diske yazma, şifreleme, yer imi ve gerçek taşıma içermez; yeni izin gerektirmez. Bunlar test hesabındaki `--trash-probe` sonucundan sonra eklenecek.
 
 ## 1. Model
 
-`Sources/Arin/RestoreTicket.swift`:
+`Sources/Arin/RestoreTicket.swift` (kararlar) ve `Sources/Arin/RestoreVolumes.swift` (diskler):
 
 | Tip | Görevi |
 | --- | --- |
 | `RestoreTicket` | Bir öğenin geri alma kaydı: kimlik, özgün yol, Çöp Sepeti'ndeki yeri, durum. Yol içerir; yalnız şifreli depoda tutulur |
 | `MountedVolume` | Bağlı diskler arasında kaydın diskini UUID ile bulur |
+| `StartupVolume` | Doğrulanmış başlangıç diski; doğrulanamazsa `nil` |
+| `VolumeEvents` | Disk bağlanınca veya ayrılınca haber verir |
 | `RestoreEvidence` | Diske bakıldığında ne görüldüğü. Depo ve denetim kodu bunu üretir |
 | `RestoreCheck.update` | Kayıt ile görüleni karşılaştırır, yeni durumu verir |
 | `RestoreCheck.offer` | Arayüzün ne sunabileceği: geri al, Finder'a yönlendir, diski bekle ya da hiçbiri |
@@ -25,7 +27,7 @@ pending ──▶ inTrash ◀──▶ accessDenied · volumeOffline
 kayıt silinir   restored · restoredAsCopy · notInTrash   (kapalı, bir daha değişmez)
 (taşınmamış)
 
-accessDenied ──▶ expiredUnverified   (kapalı; yalnız bölüm 4.2'deki süre etkinse)
+accessDenied ──▶ expiredUnverified   (kapalı; yalnız 4.2'deki süre etkinse ve başlangıç diskinde)
 ```
 
 `pending` doğrudan `accessDenied`, `volumeOffline` ve `notInTrash` durumuna da geçebilir. `accessDenied` ile `volumeOffline` birbirine dönebilir.
@@ -67,7 +69,7 @@ accessDenied ──▶ expiredUnverified   (kapalı; yalnız bölüm 4.2'deki s�
 | G23 | Klasör yer imi bayat | Yenilenir; çözülemezse `accessDenied`, disk bağlı değilse `volumeOffline` | D, H |
 | G24 | Geri alma sırasında uygulama kapandı | Sonraki denetim: özgün yerdeyse `restored`, Çöp Sepeti'ndeyse `inTrash` | D |
 | G25 | Aynı kayıt için iki geri alma isteği | İkincisi bir şey yapmaz | D |
-| G26 | Erişim 90 gün boyunca kesintisiz yok | İlk başarısız denetimden sayılır, sıfırlanmaz; `expiredUnverified` | M, D |
+| G26 | Başlangıç diskinde erişim 90 gün boyunca kesintisiz yok | İlk başarısız denetimden sayılır, sıfırlanmaz; `expiredUnverified` | M, D |
 | G27 | Süre dolmadan erişim geri geldi, sonra yine kesildi | Süre baştan başlar | M |
 | G28 | Uygulama aylarca açılmadı, erişim artık var | Görülen durum geçerlidir, süre değil | M, D |
 | G29 | Süre henüz etkinleştirilmedi | Kayıt ne kadar beklerse beklesin `accessDenied` kalır | M |
@@ -79,6 +81,10 @@ accessDenied ──▶ expiredUnverified   (kapalı; yalnız bölüm 4.2'deki s�
 | G35 | Aynı adlı farklı disk bağlı | UUID uymadığı için kabul edilmez, kayıt değişmez | M, D |
 | G36 | Taşımadan önce kapandı, ilk denetim başarısız, öğe sonra özgün yerinde bulundu | Kayıt silinir; "geri yüklendi" denmez | M |
 | G37 | Disk başka bir noktaya bağlandı | Klasör yer imiyle bulunur, UUID'si doğrulanır | D, H |
+| G38 | Harici diskte erişim 90 günden uzun süre reddedildi | `accessDenied` kalır, kapanmaz | M, D |
+| G39 | Başlangıç diski doğrulanamadı | Hiçbir kayıt süre aşımına uğramaz | M, D |
+| G40 | Harici diskte öğe geri alınmış veya Çöp Sepeti'nde değil | Kayıt her zamanki gibi kapanır, 30 gün sonra silinir | M, D |
+| G41 | Uygulama açıkken disk bağlandı veya ayrıldı | Olay gelir, bir kez yeniden denetlenir; dinleme görevle birlikte biter | M, D |
 
 D senaryolarında gerçek Çöp Sepeti ve Keychain kullanılmaz.
 
@@ -107,4 +113,19 @@ D senaryolarında gerçek Çöp Sepeti ve Keychain kullanılmaz.
 - **Elle silme:** "Geçmişi sil" bu kayıtları da siler (G22).
 - **Yollar:** Disk başka bir noktaya bağlanabilir (`/Volumes/Arşiv 1`), eski yolunda başka bir disk olabilir. Depo, kayıttaki yolu tek başına kullanmaz; yer imini çözer ve ulaştığı klasörün UUID'sini doğrular (G37).
 
-**Etkinleştirmeden önce bakılacak:** Arın kapalıyken diskin çıkarılıp takıldığı görülemez. Bu arada geçen zaman, iki ret arasında kesintisiz sayılır. Uygulama açıkken bağlantı kesilme bildirimi dinlenerek bu önlenebilir, kapalıyken önlenemez. *Öneri: 90 gün kuralı yalnız başlangıç diskindeki kayıtlara uygulansın.*
+- **Olaylar:** Uygulama açıkken bağlanma ve ayrılma `VolumeEvents.changes()` ile dinlenir; zamanlayıcıyla sorgulama yapılmaz. Depo önce dinlemeye başlar, sonra ilk denetimi yapar; her olayda `MountedVolume.connected()` bir kez sorulur ve kayıtlar yeniden denetlenir.
+
+### 4.4 Süre yalnız başlangıç diskinde
+
+- **Kapsam:** 4.2'deki süre yalnız doğrulanmış başlangıç diskindeki kayıtlara uygulanır. Arın kapalıyken harici bir diskin çıkarılıp takıldığı bilinemez; başlangıç diskinde bu sorun yoktur.
+- **Harici diskler:** `accessDenied` ve `volumeOffline` hiçbir zaman süre aşımına uğramaz. Kayıt yalnız geri alma, öğenin Çöp Sepeti'nde olmadığının görülmesi veya "Geçmişi sil" ile kapanır ya da silinir.
+- **Doğrulanamazsa** süre uygulanmaz: `StartupVolume.current()` `nil` döner ve `RestoreCheck.update` hiçbir kaydı kapatmaz.
+
+**Sistem ve veri birimi.** macOS başlangıç diskini iki birime böler; ölçülen değerler (macOS 26.6, sandbox içinde de aynı sonuç):
+
+| Kaynak | `/` (sistem) | `/System/Volumes/Data` ve ev klasörü (veri) |
+| --- | --- | --- |
+| Foundation `volumeUUIDString` | veri biriminin UUID'si | veri biriminin UUID'si |
+| `getattrlist` `ATTR_VOL_UUID` | sistem biriminin **kendi** UUID'si | veri biriminin UUID'si |
+
+Bu yüzden kayıtlarda her yerde Foundation değeri kullanılır; `getattrlist` değeri kimlik olarak yazılmaz. Başlangıç diski ancak şunların hepsi tutarsa doğrulanmış sayılır: iki birim beklenen noktalara bağlı, Foundation ikisini de kök dosya sistemi sayıyor, ikisine aynı UUID'yi veriyor ve veri biriminin kendi UUID'si de bu değere eşit.

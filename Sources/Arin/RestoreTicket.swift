@@ -133,21 +133,6 @@ extension RestoreTicket: CustomStringConvertible, CustomDebugStringConvertible, 
 
 // MARK: Checking
 
-struct MountedVolume: Hashable, Sendable {
-    /// Volume UUID. Nil when it could not be read; such a volume matches no ticket.
-    let id: String?
-    let name: String
-    let root: String
-
-    /// The ticket's volume among the connected ones, by UUID only: another disk can
-    /// have the same name and even the same mount path. Two disks with the same UUID,
-    /// such as a block copy, cannot be told apart, so neither is used.
-    static func holding(_ ticket: RestoreTicket, in volumes: [MountedVolume]) -> MountedVolume? {
-        let matches = volumes.filter { $0.id == ticket.identity.volumeID }
-        return matches.count == 1 ? matches[0] : nil
-    }
-}
-
 /// What a look at the disk found. "Not connected", "could not look" and "not there"
 /// must be kept apart: mixing them up would give up an item that can still be restored.
 enum RestoreEvidence: Hashable, Sendable {
@@ -212,10 +197,13 @@ enum RestoreCheck {
 
     /// Brings a ticket in line with the disk: at launch, when the history opens and
     /// right before a restore.
-    /// - Parameter unverifiedDays: See `RestoreRetention.unverifiedDays`. A ticket only
-    ///   expires here, so never without a check that has just failed again.
+    /// - Parameters:
+    ///   - startup: `StartupVolume.current()`. Only tickets on that disk can expire;
+    ///     without it none do.
+    ///   - unverifiedDays: See `RestoreRetention.unverifiedDays`. A ticket only expires
+    ///     here, so never without a check that has just failed again.
     static func update(_ ticket: RestoreTicket, with evidence: RestoreEvidence, at date: Date,
-                       unverifiedDays: Int? = RestoreRetention.unverifiedDays) -> Outcome {
+                       startup: StartupVolume? = nil, unverifiedDays: Int? = RestoreRetention.unverifiedDays) -> Outcome {
         guard !ticket.state.isClosed else { return .keep(ticket) }
         var ticket = ticket
         guard case let .looked(volumeID, original, trash) = evidence, volumeID == ticket.identity.volumeID else {
@@ -242,7 +230,7 @@ enum RestoreCheck {
         case .accessDenied:
             ticket.change(to: .accessDenied, at: date)
         }
-        if RestoreRetention.isExpired(ticket, days: unverifiedDays, now: date) {
+        if RestoreRetention.isExpired(ticket, days: unverifiedDays, startup: startup, now: date) {
             ticket.change(to: .expiredUnverified, at: date)
         }
         return .keep(ticket)
@@ -286,13 +274,14 @@ enum RestoreRetention {
     }
 
     /// How long a ticket stays open while access is refused before it is closed as
-    /// `expiredUnverified`. Time without the volume does not count. Nil: never. The team agreed on `agreedUnverifiedDays`, to
+    /// `expiredUnverified`. Applies to the startup disk only: any other disk may have been
+    /// away while the app was closed, which nobody can tell afterwards. Nil: never. The team agreed on `agreedUnverifiedDays`, to
     /// be switched on only once the test account confirms a lasting access problem.
     static let unverifiedDays: Int? = nil
     static let agreedUnverifiedDays = 90
 
-    static func isExpired(_ ticket: RestoreTicket, days: Int?, now: Date) -> Bool {
-        guard let days, ticket.state == .accessDenied, let since = ticket.accessDeniedSince else { return false }
+    static func isExpired(_ ticket: RestoreTicket, days: Int?, startup: StartupVolume?, now: Date) -> Bool {
+        guard let days, let startup, startup.id == ticket.identity.volumeID, ticket.state == .accessDenied, let since = ticket.accessDeniedSince else { return false }
         return now.timeIntervalSince(since) >= Double(max(1, days)) * 86_400
     }
 
