@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
         if ScanProbe.isRequested { ScanProbe.run() }
         if MapProbe.isRequested { MapProbe.run() }
+        if SelfTestCommand.isRequested { SelfTestCommand.run() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
