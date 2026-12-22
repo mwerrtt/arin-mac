@@ -11,28 +11,29 @@ Bu aşama yalnız **veri modeli ve karar kurallarıdır**. Diske yazma, şifrele
 | Tip | Görevi |
 | --- | --- |
 | `RestoreTicket` | Bir öğenin geri alma kaydı: kimlik, özgün yol, Çöp Sepeti'ndeki yeri, durum. Yol içerir; yalnız şifreli depoda tutulur |
+| `MountedVolume` | Bağlı diskler arasında kaydın diskini UUID ile bulur |
 | `RestoreEvidence` | Diske bakıldığında ne görüldüğü. Depo ve denetim kodu bunu üretir |
 | `RestoreCheck.update` | Kayıt ile görüleni karşılaştırır, yeni durumu verir |
-| `RestoreCheck.offer` | Arayüzün ne sunabileceği: geri al, Finder'a yönlendir ya da hiçbiri |
+| `RestoreCheck.offer` | Arayüzün ne sunabileceği: geri al, Finder'a yönlendir, diski bekle ya da hiçbiri |
 | `RestoreRetention` | 30 gün kuralı, özetleri koruyan kayıtlar ve erişim kaybı süresi |
 
 ```
-pending ──▶ inTrash ◀──▶ unknown
+pending ──▶ inTrash ◀──▶ accessDenied · volumeOffline
    │           │            │
    │           └─────┬──────┘
    ▼                 ▼
 kayıt silinir   restored · restoredAsCopy · notInTrash   (kapalı, bir daha değişmez)
 (taşınmamış)
 
-unknown ──▶ expiredUnverified   (kapalı; yalnız bölüm 4.2'deki süre etkinse)
+accessDenied ──▶ expiredUnverified   (kapalı; yalnız bölüm 4.2'deki süre etkinse)
 ```
 
-`pending` doğrudan `unknown`, `notInTrash` durumuna da geçebilir.
+`pending` doğrudan `accessDenied`, `volumeOffline` ve `notInTrash` durumuna da geçebilir. `accessDenied` ile `volumeOffline` birbirine dönebilir.
 
 ## 2. İlk tasarıma göre üç düzeltme
 
 1. **Parmak izi taşımadan sonra alınır.** Ölçüldü: taşıma dosya numarasını ve değişiklik tarihini korur ama öğenin durum değişikliği zamanını (`ctime`) yeniler. `ctime` parmak izinin parçasıdır. Taşımadan önceki değerle karşılaştırılsaydı her öğe "Çöp Sepeti'ndeyken değişti" görünürdü.
-2. **"Bakamadım" ile "yok" ayrıdır.** Erişim yoksa veya disk bağlı değilse kayıt `unknown` olur ve açık kalır. Yalnız Çöp Sepeti'nin tamamı arandıysa ve öğe bulunmadıysa `notInTrash` denir.
+2. **"Bakamadım" ile "yok" ayrıdır.** Erişim yoksa kayıt `accessDenied`, disk bağlı değilse `volumeOffline` olur ve açık kalır. Yalnız Çöp Sepeti'nin tamamı arandıysa ve öğe bulunmadıysa `notInTrash` denir.
 3. **Finder'daki "Geri Koy" tanınır.** Öğe özgün yerinde aynı kimlikle bulunursa kayıt `restored` olarak kapanır.
 
 ## 3. Test senaryoları
@@ -43,7 +44,7 @@ unknown ──▶ expiredUnverified   (kapalı; yalnız bölüm 4.2'deki süre e
 | --- | --- | --- | --- |
 | G1 | Kayıt yazıldı, taşımadan önce uygulama kapandı | Kayıt silinir | M, D |
 | G2 | Taşındı, sonucu yazılamadan kapandı | `inTrash`; Çöp Sepeti'ndeki yeni adıyla tamamlanır | M, D |
-| G3 | Kapandı, Çöp Sepeti okunamıyor | `unknown`, Finder'a yönlendir | M, H |
+| G3 | Kapandı, Çöp Sepeti okunamıyor | `accessDenied`, Finder'a yönlendir | M, H |
 | G4 | Kapandı, öğe iki yerde de yok | `notInTrash` | M, D |
 | G5 | Öğe Çöp Sepeti'nde, değişmemiş | Geri al | M, D, H |
 | G6 | Çöp Sepeti'ndeyken değişmiş veya karşılaştırılamıyor | Geri al, uyarıyla; uyarı sonraki denetimde kaybolmaz | M, D |
@@ -51,7 +52,7 @@ unknown ──▶ expiredUnverified   (kapalı; yalnız bölüm 4.2'deki süre e
 | G8 | Özgün klasör silinmiş | Geri alma yok, kayıt açık kalır | M, D |
 | G9 | Çöp Sepeti boşaltılmış | `notInTrash` | M, H |
 | G10 | Kullanıcı Finder'da "Geri Koy" demiş | `restored` | M, H |
-| G11 | Klasöre erişim yok ya da disk bağlı değil | `unknown`; asla "yok" denmez | M, D, H |
+| G11 | Disk bağlı, klasöre erişim yok | `accessDenied`; asla "yok" denmez | M, D, H |
 | G12 | Erişim geri geldi | Yeniden `inTrash`, geri al | M, H |
 | G13 | Kapalı kayıt yeniden denetleniyor | Değişmez | M |
 | G14 | 30 gün doldu | Yalnız kapalı kayıtlar silinir | M, D |
@@ -62,16 +63,22 @@ unknown ──▶ expiredUnverified   (kapalı; yalnız bölüm 4.2'deki süre e
 | G19 | Keychain anahtarı yok, reddedilmiş veya değişmiş | Depo açılmaz, üzerine yazılmaz, arayüze bildirilir | D |
 | G20 | Kayıt diske yazılamıyor | O öğe **taşınmaz** | D |
 | G21 | Taşıma başarısız | Kayıt silinir, öğe yerinde, kalıcı silme yok | D |
-| G22 | "Geçmişi sil" | Kayıtlar, anahtar ve yer imleri silinir; Çöp Sepeti'ne dokunulmaz | D, H |
-| G23 | Klasör yer imi bayat | Yenilenir; çözülemezse `unknown` | D, H |
+| G22 | "Geçmişi sil" | Bağlı olmayan diskteki kayıtlar dahil hepsi, anahtar ve yer imleri silinir; Çöp Sepeti'ne dokunulmaz | D, H |
+| G23 | Klasör yer imi bayat | Yenilenir; çözülemezse `accessDenied`, disk bağlı değilse `volumeOffline` | D, H |
 | G24 | Geri alma sırasında uygulama kapandı | Sonraki denetim: özgün yerdeyse `restored`, Çöp Sepeti'ndeyse `inTrash` | D |
 | G25 | Aynı kayıt için iki geri alma isteği | İkincisi bir şey yapmaz | D |
 | G26 | Erişim 90 gün boyunca kesintisiz yok | İlk başarısız denetimden sayılır, sıfırlanmaz; `expiredUnverified` | M, D |
 | G27 | Süre dolmadan erişim geri geldi, sonra yine kesildi | Süre baştan başlar | M |
 | G28 | Uygulama aylarca açılmadı, erişim artık var | Görülen durum geçerlidir, süre değil | M, D |
-| G29 | Süre henüz etkinleştirilmedi | Kayıt ne kadar beklerse beklesin `unknown` kalır | M |
+| G29 | Süre henüz etkinleştirilmedi | Kayıt ne kadar beklerse beklesin `accessDenied` kalır | M |
 | G30 | "İkisini de sakla" ile geri alındı | Yeni ad ve yol kayıtta yok; işlem tarihi var | M, D |
 | G31 | Aynı işlemin sonucu | Yeni konum arayüze döner, depoda ve oturumda kalmaz | D |
+| G32 | Disk 90 günden uzun süre bağlı değil | `volumeOffline`; kapanmaz, silinmez, özeti korunur, "Disk bağlantısı bekleniyor" | M, D |
+| G33 | Disk aylar sonra yeniden bağlandı | Öğe duruyorsa geri al; Çöp Sepeti boşaltılmışsa `notInTrash` | M, D, H |
+| G34 | Erişim reddi sürerken bağlantı kesildi | Süre silinir; dönünce ret sürüyorsa sıfırdan başlar | M, D |
+| G35 | Aynı adlı farklı disk bağlı | UUID uymadığı için kabul edilmez, kayıt değişmez | M, D |
+| G36 | Taşımadan önce kapandı, ilk denetim başarısız, öğe sonra özgün yerinde bulundu | Kayıt silinir; "geri yüklendi" denmez | M |
+| G37 | Disk başka bir noktaya bağlandı | Klasör yer imiyle bulunur, UUID'si doğrulanır | D, H |
 
 D senaryolarında gerçek Çöp Sepeti ve Keychain kullanılmaz.
 
@@ -84,11 +91,20 @@ D senaryolarında gerçek Çöp Sepeti ve Keychain kullanılmaz.
 - **Sonuç ekranı kapanınca** arayüz `RestoreResult` değerini bırakır. Depo ve oturum bu sonucun kopyasını tutmaz, günlüğe yazmaz.
 - **Geçmiş ekranı** yalnız "Farklı adla geri yüklendi" yazar.
 
-### 4.2 Uzun süre `unknown` kalan kayıtlar
+### 4.2 Uzun süre `accessDenied` kalan kayıtlar
 
 - **Şimdilik kapalı:** `RestoreRetention.unverifiedDays` değeri `nil`, yani hiçbir kayıt bu yolla kapanmaz. Test hesabındaki `--trash-probe` kalıcı bir erişim sorunu doğrularsa 90 gün (`agreedUnverifiedDays`) etkinleştirilir.
-- **Süre,** kesintisiz erişim kaybının ilk başarısız denetiminden başlar (`unverifiedSince`). Sonraki başarısız denetimler sıfırlamaz. Öğe yeniden görülürse süre silinir; sonraki kayıpta baştan başlar.
+- **Süre,** kesintisiz erişim kaybının ilk başarısız denetiminden başlar (`accessDeniedSince`). Sonraki başarısız denetimler sıfırlamaz. Öğe yeniden görülürse süre silinir; sonraki kayıpta baştan başlar.
 - **Kapanma,** yalnız yeni bir denetim de başarısız olduğunda gerçekleşir. Uygulama aylarca açılmadıysa önce diske bakılır; öğe bulunursa kayıt açık kalır.
 - **Durum** `expiredUnverified` olur. Öğenin silindiği ya da Çöp Sepeti'nde olmadığı anlamına gelmez; arayüz de böyle göstermez. Yalnız geri alma kaydı kapanır, öğeye dokunulmaz. Kapanan kayıt diğerleri gibi 30 gün sonra silinir.
 
-**Etkinleştirmeden önce bakılacak:** Bağlı olmayan harici disk de bugün "erişim yok" sayılıyor. 90 gün takılmayan bir diskteki kayıtlar da kapanır. Depo PR'ında bu iki durumu ayırıp ayırmayacağımıza karar vermeliyiz.
+### 4.3 Bağlı olmayan disk
+
+- **Ayrı durum:** Disk bağlı değilse `volumeOffline`, bağlı ama okunamıyorsa `accessDenied`. Arşiv diskleri aylarca takılmayabilir; `volumeOffline` kayıtlar kendiliğinden hiç kapanmaz.
+- **Süre:** Disk bağlı değilken 4.2'deki süre başlamaz. Başlamışsa bağlantı kesilince silinir; disk dönüp erişim yine reddedilirse sıfırdan başlar.
+- **Doğrulama:** Disk yalnız UUID ile tanınır (`MountedVolume.holding`). Aynı adlı başka disk, UUID'si okunamayan disk ve aynı UUID'yi taşıyan iki disk kabul edilmez. Yanlış diske bakılmış olsa bile kayıt değişmez, `volumeOffline` sayılır.
+- **Arayüz:** `RestoreOffer.waitingForVolume`, yani "Disk bağlantısı bekleniyor". Geri alma da Finder yönlendirmesi de sunulmaz.
+- **Elle silme:** "Geçmişi sil" bu kayıtları da siler (G22).
+- **Yollar:** Disk başka bir noktaya bağlanabilir (`/Volumes/Arşiv 1`), eski yolunda başka bir disk olabilir. Depo, kayıttaki yolu tek başına kullanmaz; yer imini çözer ve ulaştığı klasörün UUID'sini doğrular (G37).
+
+**Etkinleştirmeden önce bakılacak:** Arın kapalıyken diskin çıkarılıp takıldığı görülemez. Bu arada geçen zaman, iki ret arasında kesintisiz sayılır. Uygulama açıkken bağlantı kesilme bildirimi dinlenerek bu önlenebilir, kapalıyken önlenemez. *Öneri: 90 gün kuralı yalnız başlangıç diskindeki kayıtlara uygulansın.*

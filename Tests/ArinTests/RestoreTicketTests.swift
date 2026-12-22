@@ -21,7 +21,7 @@ final class RestoreTicketTests: XCTestCase {
 
     private func closed(_ state: RestoreTicket.State, at date: Date) -> RestoreTicket {
         var ticket = inTrash()
-        if state == .expiredUnverified { ticket.change(to: .unknown, at: date) }
+        if state == .expiredUnverified { ticket.change(to: .accessDenied, at: date) }
         ticket.change(to: state, at: date)
         return ticket
     }
@@ -30,9 +30,13 @@ final class RestoreTicketTests: XCTestCase {
         .found(path: "/Users/ornek/.Trash/Gizli.dmg", fingerprint: fingerprint)
     }
 
+    private func look(original: RestoreEvidence.Original, trash: RestoreEvidence.Trash, volume: String = "V") -> RestoreEvidence {
+        .looked(volumeID: volume, original: original, trash: trash)
+    }
+
     private func check(_ ticket: RestoreTicket, _ original: RestoreEvidence.Original, _ trash: RestoreEvidence.Trash)
         -> (state: RestoreTicket.State?, offer: RestoreOffer?) {
-        let evidence = RestoreEvidence(original: original, trash: trash)
+        let evidence = look(original: original, trash: trash)
         guard case let .keep(updated) = RestoreCheck.update(ticket, with: evidence, at: later) else { return (nil, nil) }
         return (updated.state, RestoreCheck.offer(for: updated, with: evidence))
     }
@@ -41,11 +45,11 @@ final class RestoreTicketTests: XCTestCase {
 
     func testCrashBeforeTheMoveDiscardsTheTicket() {                       // G1
         XCTAssertNil(check(pending(), .sameItem, .absent).state)
-        XCTAssertNil(check(pending(), .sameItem, .unreadable).state)
+        XCTAssertNil(check(pending(), .sameItem, .accessDenied).state)
     }
 
     func testCrashAfterTheMoveCompletesTheTicket() throws {                 // G2
-        let evidence = RestoreEvidence(original: .free, trash: .found(path: "/Users/ornek/.Trash/Gizli 2.dmg", fingerprint: "f9"))
+        let evidence = look(original: .free, trash: .found(path: "/Users/ornek/.Trash/Gizli 2.dmg", fingerprint: "f9"))
         guard case let .keep(ticket) = RestoreCheck.update(pending(), with: evidence, at: later) else { return XCTFail() }
         XCTAssertEqual(ticket.state, .inTrash)
         XCTAssertEqual(ticket.trashed?.path, "/Users/ornek/.Trash/Gizli 2.dmg")
@@ -55,8 +59,8 @@ final class RestoreTicketTests: XCTestCase {
     }
 
     func testCrashWithoutTrashAccessStaysOpen() {                           // G3
-        let result = check(pending(), .free, .unreadable)
-        XCTAssertEqual(result.state, .unknown)
+        let result = check(pending(), .free, .accessDenied)
+        XCTAssertEqual(result.state, .accessDenied)
         XCTAssertEqual(result.offer, .finder)
     }
 
@@ -78,7 +82,7 @@ final class RestoreTicketTests: XCTestCase {
     }
 
     func testChangeIsStillReportedAtTheNextCheck() {                        // G6
-        let evidence = RestoreEvidence(original: .free, trash: found("f2"))
+        let evidence = look(original: .free, trash: found("f2"))
         var ticket = inTrash()
         for _ in 0..<2 {
             guard case let .keep(updated) = RestoreCheck.update(ticket, with: evidence, at: later) else { return XCTFail() }
@@ -107,25 +111,25 @@ final class RestoreTicketTests: XCTestCase {
 
     func testPutBackInFinderIsRecognised() {                                // G10
         XCTAssertEqual(check(inTrash(), .sameItem, .absent).state, .restored)
-        XCTAssertEqual(check(inTrash(), .sameItem, .unreadable).state, .restored)
+        XCTAssertEqual(check(inTrash(), .sameItem, .accessDenied).state, .restored)
     }
 
     func testNoAccessNeverMeansGone() {                                     // G11
-        XCTAssertEqual(check(inTrash(), .free, .unreadable).state, .unknown)
-        XCTAssertEqual(check(inTrash(), .free, .unreadable).offer, .finder)
-        XCTAssertEqual(check(inTrash(), .unreadable, .absent).state, .unknown)
-        XCTAssertEqual(check(inTrash(), .unreadable, found()).offer, .finder)
+        XCTAssertEqual(check(inTrash(), .free, .accessDenied).state, .accessDenied)
+        XCTAssertEqual(check(inTrash(), .free, .accessDenied).offer, .finder)
+        XCTAssertEqual(check(inTrash(), .accessDenied, .absent).state, .accessDenied)
+        XCTAssertEqual(check(inTrash(), .accessDenied, found()).offer, .finder)
     }
 
-    func testUnknownRecoversWhenAccessReturns() {                           // G12
+    func testRecoversWhenAccessReturns() {                           // G12
         var ticket = inTrash()
-        ticket.change(to: .unknown, at: start)
+        ticket.change(to: .accessDenied, at: start)
         XCTAssertEqual(check(ticket, .free, found()).offer, .restore(changed: false, conflict: false))
     }
 
     // MARK: Lasting loss of access
 
-    private let blocked = RestoreEvidence(original: .free, trash: .unreadable)
+    private lazy var blocked = look(original: .free, trash: .accessDenied)
 
     private struct UnexpectedDiscard: Error {}
 
@@ -143,8 +147,8 @@ final class RestoreTicketTests: XCTestCase {
     func testLostAccessExpiresCountedFromTheFirstFailure() throws {         // G26
         for ticket in [inTrash(), pending()] {
             let open = try check(ticket, on: [(0, blocked), (50, blocked), (89.9, blocked)], limit: 90)
-            XCTAssertEqual(open.state, .unknown)
-            XCTAssertEqual(open.unverifiedSince, start, "Başarısız denetim süreyi sıfırlamamalı")
+            XCTAssertEqual(open.state, .accessDenied)
+            XCTAssertEqual(open.accessDeniedSince, start, "Başarısız denetim süreyi sıfırlamamalı")
             XCTAssertNil(open.closedAt)
             let expired = try check(open, on: [(90, blocked)], limit: 90)
             XCTAssertEqual(expired.state, .expiredUnverified)
@@ -154,13 +158,13 @@ final class RestoreTicketTests: XCTestCase {
     }
 
     func testRegainedAccessRestartsThePeriod() throws {                     // G27
-        let seen = RestoreEvidence(original: .free, trash: found())
+        let seen = look(original: .free, trash: found())
         let back = try check(inTrash(), on: [(0, blocked), (80, seen)], limit: 90)
         XCTAssertEqual(back.state, .inTrash)
-        XCTAssertNil(back.unverifiedSince)
+        XCTAssertNil(back.accessDeniedSince)
         let again = try check(back, on: [(85, blocked), (174, blocked)], limit: 90)
-        XCTAssertEqual(again.state, .unknown)
-        XCTAssertEqual(again.unverifiedSince, start + 85 * day)
+        XCTAssertEqual(again.state, .accessDenied)
+        XCTAssertEqual(again.accessDeniedSince, start + 85 * day)
         XCTAssertEqual(try check(again, on: [(175, blocked)], limit: 90).state, .expiredUnverified)
     }
 
@@ -168,9 +172,9 @@ final class RestoreTicketTests: XCTestCase {
     func testLateCheckPrefersWhatItFinds() throws {                         // G28
         let lost = try check(inTrash(), on: [(0, blocked)], limit: 90)
         let results: [(RestoreEvidence, RestoreTicket.State)] = [
-            (.init(original: .free, trash: found()), .inTrash),
-            (.init(original: .sameItem, trash: .unreadable), .restored),
-            (.init(original: .free, trash: .absent), .notInTrash)
+            (look(original: .free, trash: found()), .inTrash),
+            (look(original: .sameItem, trash: .accessDenied), .restored),
+            (look(original: .free, trash: .absent), .notInTrash)
         ]
         for (evidence, state) in results {
             XCTAssertEqual(try check(lost, on: [(400, evidence)], limit: 90).state, state)
@@ -185,14 +189,82 @@ final class RestoreTicketTests: XCTestCase {
             guard case let .keep(updated) = RestoreCheck.update(ticket, with: blocked, at: start + days * day) else { return XCTFail() }
             ticket = updated
         }
-        XCTAssertEqual(ticket.state, .unknown)
+        XCTAssertEqual(ticket.state, .accessDenied)
     }
 
-    func testOnlyUnknownTicketsCanExpire() {
+    func testOnlyRefusedAccessCanExpire() {
         var ticket = inTrash()
         XCTAssertFalse(ticket.change(to: .expiredUnverified, at: later))
         XCTAssertEqual(ticket.state, .inTrash)
         XCTAssertFalse(RestoreRetention.isExpired(ticket, days: 1, now: start + 1000 * day))
+    }
+
+    // MARK: Volume not connected
+
+    func testDisconnectedVolumeNeverExpires() throws {                      // G32
+        for ticket in [inTrash(), pending()] {
+            let away = try check(ticket, on: [(0, .volumeOffline), (91, .volumeOffline), (1000, .volumeOffline)], limit: 90)
+            XCTAssertEqual(away.state, .volumeOffline)
+            XCTAssertNil(away.accessDeniedSince)
+            XCTAssertNil(away.closedAt)
+            XCTAssertEqual(RestoreCheck.offer(for: away, with: .volumeOffline), .waitingForVolume)
+            XCTAssertEqual(RestoreRetention.kept([away], days: 30, now: start + 1000 * day), [away])
+            XCTAssertEqual(RestoreRetention.protectedRuns([away]), [away.runID])
+        }
+    }
+
+    func testReconnectedVolumeCanBeRestoredFrom() throws {                  // G33
+        let seen = look(original: .free, trash: found())
+        let back = try check(inTrash(), on: [(0, .volumeOffline), (200, seen)], limit: 90)
+        XCTAssertEqual(back.state, .inTrash)
+        XCTAssertEqual(back.trashed?.movedAt, start)
+        XCTAssertEqual(RestoreCheck.offer(for: back, with: seen), .restore(changed: false, conflict: false))
+        let emptied = try check(inTrash(), on: [(0, .volumeOffline), (200, look(original: .free, trash: .absent))], limit: 90)
+        XCTAssertEqual(emptied.state, .notInTrash)
+    }
+
+    func testDisconnectingResetsTheAccessPeriod() throws {                  // G34
+        let away = try check(inTrash(), on: [(0, blocked), (80, blocked), (81, .volumeOffline)], limit: 90)
+        XCTAssertEqual(away.state, .volumeOffline)
+        XCTAssertNil(away.accessDeniedSince)
+        let refused = try check(away, on: [(100, blocked), (189, blocked)], limit: 90)
+        XCTAssertEqual(refused.state, .accessDenied)
+        XCTAssertEqual(refused.accessDeniedSince, start + 100 * day)
+        XCTAssertEqual(try check(refused, on: [(190, blocked)], limit: 90).state, .expiredUnverified)
+    }
+
+    func testVolumeIsRecognisedByIdentifierNotName() {                      // G35
+        let ticket = inTrash()
+        let same = MountedVolume(id: "V", name: "Arşiv 1", root: "/Volumes/Arşiv 1")
+        let impostor = MountedVolume(id: "W", name: "Arşiv", root: "/Volumes/Arşiv")
+        let unidentified = MountedVolume(id: nil, name: "Arşiv", root: "/Volumes/Arşiv")
+        XCTAssertNil(MountedVolume.holding(ticket, in: []))
+        XCTAssertNil(MountedVolume.holding(ticket, in: [impostor, unidentified]))
+        XCTAssertEqual(MountedVolume.holding(ticket, in: [impostor, unidentified, same]), same)
+        let copy = MountedVolume(id: "V", name: "Kopya", root: "/Volumes/Kopya")
+        XCTAssertNil(MountedVolume.holding(ticket, in: [same, copy]))
+    }
+
+    /// Whatever another disk shows, it must not close, discard or restore the ticket.
+    func testLookAtAnotherVolumeCountsAsOffline() throws {                  // G35
+        let looks = [look(original: .free, trash: found(), volume: "W"), look(original: .sameItem, trash: .absent, volume: "W"),
+                     look(original: .free, trash: .absent, volume: "W"), look(original: .free, trash: .accessDenied, volume: "W")]
+        for wrong in looks {
+            for ticket in [pending(), inTrash()] {
+                let checked = try check(ticket, on: [(0, wrong), (200, wrong)], limit: 90)
+                XCTAssertEqual(checked.state, .volumeOffline)
+                XCTAssertEqual(RestoreCheck.offer(for: checked, with: wrong), .waitingForVolume)
+            }
+            XCTAssertEqual(RestoreCheck.offer(for: inTrash(), with: wrong), .waitingForVolume)
+        }
+    }
+
+    /// The app quit before the move and a check failed in between: still no move.
+    func testUnmovedItemIsDiscardedAfterAFailedCheck() throws {             // G36
+        for failed in [RestoreEvidence.volumeOffline, blocked] {
+            let ticket = try check(pending(), on: [(0, failed)], limit: 90)
+            XCTAssertEqual(RestoreCheck.update(ticket, with: look(original: .sameItem, trash: .absent), at: later), .discard)
+        }
     }
 
     // MARK: Transitions
@@ -216,7 +288,7 @@ final class RestoreTicketTests: XCTestCase {
         XCTAssertFalse(ticket.change(to: .pending, at: later))
         XCTAssertEqual(ticket, original)
         XCTAssertNil(ticket.closedAt)
-        let evidence = RestoreEvidence(original: .free, trash: found())
+        let evidence = look(original: .free, trash: found())
         XCTAssertEqual(RestoreCheck.offer(for: ticket, with: evidence), .unavailable(.notChecked))
     }
 
@@ -254,7 +326,7 @@ final class RestoreTicketTests: XCTestCase {
         ticket.folderBookmark = Data([1, 2, 3])
         XCTAssertEqual(try JSONDecoder().decode(RestoreTicket.self, from: JSONEncoder().encode(ticket)), ticket)
         XCTAssertEqual(RestoreTicket.State.allCases.map(\.rawValue),
-                       ["pending", "inTrash", "unknown", "restored", "restoredAsCopy", "notInTrash", "expiredUnverified"])
+                       ["pending", "inTrash", "accessDenied", "volumeOffline", "restored", "restoredAsCopy", "notInTrash", "expiredUnverified"])
     }
 
     /// A copy's new name and place have no field to be saved in. Adding any field must
@@ -262,7 +334,7 @@ final class RestoreTicketTests: XCTestCase {
     func testTicketHasNoFieldForTheNewNameOfACopy() throws {                // G30
         var ticket = inTrash()
         ticket.folderBookmark = Data([1])
-        ticket.change(to: .unknown, at: start)
+        ticket.change(to: .accessDenied, at: start)
         ticket.change(to: .restoredAsCopy, at: later)
         XCTAssertEqual(ticket.closedAt, later)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(ticket)) as? [String: Any])

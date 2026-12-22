@@ -43,7 +43,7 @@ Geçmiş iki ayrı depodan oluşur. Ayrımın amacı, özetlerin hiçbir zaman y
 | `VolumeSample` | `takenAt`, `available`, `availableForImportantUsage`, `capacity` |
 
 - **Kalıcı birim kimliği:** `volumeID` olarak `volumeUUIDStringKey` kullanılır. `ScanItem.ID` içindeki aygıt numarası (`st_dev`) yeniden başlatmada değişebilir, bu yüzden kalıcı kayıtlarda kullanılmaz.
-- **`restoreState`:** `inTrash`, `restored`, `restoredAsCopy`, `notInTrash`, `unknown`, `expiredUnverified`. Ekranda gösterilecek durumun kaynağıdır.
+- **`restoreState`:** `inTrash`, `restored`, `restoredAsCopy`, `notInTrash`, `accessDenied`, `volumeOffline`, `expiredUnverified`. Ekranda gösterilecek durumun kaynağıdır.
 
 ### 3.2 Geri alma deposu (korumalı)
 
@@ -87,7 +87,7 @@ oturum biter            ──────────▶  HistoryRun(state, fre
 - **Engelleme:** `pending` bilet diske yazılmadan taşıma başlamaz. Bunun için `CleanupSession`'a öğe başına `willMove` adında küçük bir asenkron kanca eklenir. Bu, PR #8'deki tek API eklemesi olur.
 - **Açılışta uzlaştırma:** Uygulama açılırken `pending` kalan biletler ve `running` kalan oturumlar denetlenir:
   - Öğe özgün yerindeyse (aynı inode) bilet silinir; durum `notMoved` olur.
-  - Öğe yerinde yoksa Çöp Sepeti'nde aynı inode aranır. Bulunursa bilet `inTrash` olarak tamamlanır. Çöp Sepeti'nin tamamı arandı ve bulunamadıysa `notInTrash`, erişim yoksa `unknown` olur. Ayrıntılar: [restore-records.md](restore-records.md).
+  - Öğe yerinde yoksa Çöp Sepeti'nde aynı inode aranır. Bulunursa bilet `inTrash` olarak tamamlanır. Çöp Sepeti'nin tamamı arandı ve bulunamadıysa `notInTrash`, erişim yoksa `accessDenied`, disk bağlı değilse `volumeOffline` olur. Ayrıntılar: [restore-records.md](restore-records.md).
   - Oturum `interrupted` olarak kapatılır.
 
 ## 6. Uygulama yeniden açıldıktan sonra geri alma
@@ -106,7 +106,7 @@ Sandbox'ta kalıcı erişim yalnız güvenlik kapsamlı yer imleriyle mümkün.
 
 Geçmiş ekranı açıldığında ve geri almadan hemen önce, her `inTrash` bilet şu sırayla denetlenir:
 
-1. Yer imi çözülebiliyor mu? Bayatsa yenilenir, çözülemiyorsa `unknown`.
+1. Yer imi çözülebiliyor mu? Bayatsa yenilenir; çözülemiyorsa `accessDenied`, disk bağlı değilse `volumeOffline`.
 2. Çöp Sepeti'ndeki konumda aynı `volumeID + inode` var mı? Yoksa `notInTrash`; Çöp Sepeti boşaltılmış demektir.
 3. Parmak izi aynı mı? Değilse geri alma yine mümkün, ama arayüz "Çöp Sepeti'ndeyken değişti" uyarısı gösterir.
 4. Özgün klasör var mı? Yoksa `originalFolderMissing`. Klasör yeniden oluşturulmaz.

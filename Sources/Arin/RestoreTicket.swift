@@ -22,9 +22,12 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
         case pending
         /// Seen in the Trash.
         case inTrash
-        /// Could not be checked, for example without access to the Trash. Not the
-        /// same as gone: the ticket stays.
-        case unknown
+        /// The volume is connected but could not be looked into, for example without
+        /// access to the Trash. Not the same as gone: the ticket stays.
+        case accessDenied
+        /// The volume is not connected. An archive disk may stay away for months, so
+        /// this never expires.
+        case volumeOffline
         /// Back at its original location, through Arın or Finder's "Put Back".
         case restored
         /// Restored next to an existing item under another name. The new name and place
@@ -39,7 +42,7 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
         /// Nothing can happen to a closed ticket any more.
         var isClosed: Bool {
             switch self {
-            case .pending, .inTrash, .unknown: false
+            case .pending, .inTrash, .accessDenied, .volumeOffline: false
             case .restored, .restoredAsCopy, .notInTrash, .expiredUnverified: true
             }
         }
@@ -72,9 +75,10 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
     /// When the state was last confirmed or changed.
     private(set) var checkedAt: Date
     private(set) var closedAt: Date?
-    /// The first failed check of the current, unbroken loss of access. Further failed
-    /// checks leave it alone; finding the item again clears it.
-    private(set) var unverifiedSince: Date?
+    /// The first refused check of the current, unbroken loss of access on a connected
+    /// volume. Further refusals leave it alone; finding the item again or losing the
+    /// volume clears it.
+    private(set) var accessDeniedSince: Date?
 
     /// A new ticket is pending. Save it before the move starts.
     init(id: UUID = UUID(), runID: UUID, itemID: UUID, kind: Kind, identity: FileIdentity,
@@ -107,14 +111,14 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
         // Being in the Trash requires knowing where.
         if new == .inTrash, trashed == nil { return false }
         // Only a lasting loss of access can expire.
-        if new == .expiredUnverified, state != .unknown { return false }
+        if new == .expiredUnverified, state != .accessDenied { return false }
         state = new
         checkedAt = date
         if new.isClosed { closedAt = date }
         switch new {
-        case .unknown: unverifiedSince = unverifiedSince ?? date
+        case .accessDenied: accessDeniedSince = accessDeniedSince ?? date
         case .expiredUnverified: break
-        default: unverifiedSince = nil
+        default: accessDeniedSince = nil
         }
         return true
     }
@@ -129,9 +133,30 @@ extension RestoreTicket: CustomStringConvertible, CustomDebugStringConvertible, 
 
 // MARK: Checking
 
-/// What a look at the disk found. The three cases must be kept apart: treating
-/// "could not look" as "not there" would give up an item that can still be restored.
-struct RestoreEvidence: Hashable, Sendable {
+struct MountedVolume: Hashable, Sendable {
+    /// Volume UUID. Nil when it could not be read; such a volume matches no ticket.
+    let id: String?
+    let name: String
+    let root: String
+
+    /// The ticket's volume among the connected ones, by UUID only: another disk can
+    /// have the same name and even the same mount path. Two disks with the same UUID,
+    /// such as a block copy, cannot be told apart, so neither is used.
+    static func holding(_ ticket: RestoreTicket, in volumes: [MountedVolume]) -> MountedVolume? {
+        let matches = volumes.filter { $0.id == ticket.identity.volumeID }
+        return matches.count == 1 ? matches[0] : nil
+    }
+}
+
+/// What a look at the disk found. "Not connected", "could not look" and "not there"
+/// must be kept apart: mixing them up would give up an item that can still be restored.
+enum RestoreEvidence: Hashable, Sendable {
+    /// `MountedVolume.holding` found no volume for the ticket.
+    case volumeOffline
+    /// - Parameter volumeID: The UUID of the volume that was really looked at. A look
+    ///   at any other volume than the ticket's counts as `volumeOffline`.
+    case looked(volumeID: String, original: Original, trash: Trash)
+
     enum Original: Hashable, Sendable {
         /// The very same item, by identity.
         case sameItem
@@ -140,8 +165,8 @@ struct RestoreEvidence: Hashable, Sendable {
         /// The place is free and the folder exists.
         case free
         case folderMissing
-        /// No access, or the volume is not connected.
-        case unreadable
+        /// The volume is connected, but this could not be read.
+        case accessDenied
     }
 
     enum Trash: Hashable, Sendable {
@@ -149,12 +174,9 @@ struct RestoreEvidence: Hashable, Sendable {
         case found(path: String, fingerprint: String?)
         /// The whole Trash of the volume was searched.
         case absent
-        /// No access, or the volume is not connected.
-        case unreadable
+        /// The volume is connected, but this could not be read.
+        case accessDenied
     }
-
-    let original: Original
-    let trash: Trash
 }
 
 /// What the interface may offer for a ticket.
@@ -164,6 +186,9 @@ enum RestoreOffer: Hashable, Sendable {
     case restore(changed: Bool?, conflict: Bool)
     /// Arın has no access: point to "Put Back" in Finder.
     case finder
+    /// "Disk bağlantısı bekleniyor": neither restoring nor Finder can help until the
+    /// volume is connected again.
+    case waitingForVolume
     case unavailable(Reason)
 
     enum Reason: Hashable, Sendable {
@@ -193,12 +218,18 @@ enum RestoreCheck {
                        unverifiedDays: Int? = RestoreRetention.unverifiedDays) -> Outcome {
         guard !ticket.state.isClosed else { return .keep(ticket) }
         var ticket = ticket
-        if evidence.original == .sameItem {
-            if ticket.state == .pending { return .discard }
+        guard case let .looked(volumeID, original, trash) = evidence, volumeID == ticket.identity.volumeID else {
+            ticket.change(to: .volumeOffline, at: date)
+            return .keep(ticket)
+        }
+        if original == .sameItem {
+            // Never seen in the Trash, so there was no move to undo. The state alone does
+            // not tell: a failed check may have replaced `pending` in the meantime.
+            if ticket.trashed == nil { return .discard }
             ticket.change(to: .restored, at: date)
             return .keep(ticket)
         }
-        switch evidence.trash {
+        switch trash {
         case let .found(path, fingerprint):
             // Keep the first fingerprint: it is what later changes are compared with.
             let known = ticket.trashed
@@ -207,9 +238,9 @@ enum RestoreCheck {
                                    bookmark: known?.bookmark), at: date)
         case .absent:
             // The item might still be at the original place if that could not be read.
-            ticket.change(to: evidence.original == .unreadable ? .unknown : .notInTrash, at: date)
-        case .unreadable:
-            ticket.change(to: .unknown, at: date)
+            ticket.change(to: original == .accessDenied ? .accessDenied : .notInTrash, at: date)
+        case .accessDenied:
+            ticket.change(to: .accessDenied, at: date)
         }
         if RestoreRetention.isExpired(ticket, days: unverifiedDays, now: date) {
             ticket.change(to: .expiredUnverified, at: date)
@@ -223,18 +254,21 @@ enum RestoreCheck {
         case .restored, .restoredAsCopy, .notInTrash: return .unavailable(.closed)
         case .expiredUnverified: return .unavailable(.expiredUnverified)
         case .pending: return .unavailable(.notChecked)
-        case .unknown: return .finder
-        case .inTrash: break
+        case .volumeOffline: return .waitingForVolume
+        case .accessDenied, .inTrash: break
         }
-        guard case let .found(_, fingerprint) = evidence.trash else { return .finder }
-        switch evidence.original {
+        guard case let .looked(volumeID, original, trash) = evidence, volumeID == ticket.identity.volumeID else {
+            return .waitingForVolume
+        }
+        guard ticket.state == .inTrash, case let .found(_, fingerprint) = trash else { return .finder }
+        switch original {
         case .folderMissing: return .unavailable(.folderMissing)
-        case .unreadable: return .finder
+        case .accessDenied: return .finder
         case .sameItem: return .unavailable(.closed)
         case .free, .otherItem:
             var changed: Bool?
             if let before = ticket.trashed?.fingerprint, let fingerprint { changed = before != fingerprint }
-            return .restore(changed: changed, conflict: evidence.original == .otherItem)
+            return .restore(changed: changed, conflict: original == .otherItem)
         }
     }
 }
@@ -251,14 +285,14 @@ enum RestoreRetention {
         return days > 0 ? days : standard
     }
 
-    /// How long a ticket stays open without access before it is closed as
-    /// `expiredUnverified`. Nil: never. The team agreed on `agreedUnverifiedDays`, to
+    /// How long a ticket stays open while access is refused before it is closed as
+    /// `expiredUnverified`. Time without the volume does not count. Nil: never. The team agreed on `agreedUnverifiedDays`, to
     /// be switched on only once the test account confirms a lasting access problem.
     static let unverifiedDays: Int? = nil
     static let agreedUnverifiedDays = 90
 
     static func isExpired(_ ticket: RestoreTicket, days: Int?, now: Date) -> Bool {
-        guard let days, ticket.state == .unknown, let since = ticket.unverifiedSince else { return false }
+        guard let days, ticket.state == .accessDenied, let since = ticket.accessDeniedSince else { return false }
         return now.timeIntervalSince(since) >= Double(max(1, days)) * 86_400
     }
 
