@@ -1,6 +1,6 @@
 # Arın | Disk haritası ve kullanım analizi
 
-**Durum** · Taslak, ortak model onayı bekliyor · Kod içermez
+**Durum** · Mimari ve ortak model onaylandı · Kod içermez
 
 Bu belge interaktif petek haritasının veri kaynağını tanımlar: sandbox içinde neyin güvenilir biçimde ölçülebildiği, ölçülemeyenin nasıl gösterileceği ve arayüzle paylaşılan veri modeli.
 
@@ -63,7 +63,7 @@ kapasite = boş alan + sistem + ölçülen kategoriler + ölçülemeyen
 | **Ölçülemeyen** | Geri kalan: seçilmemiş ya da reddedilmiş klasörler, yerel anlık görüntüler, dosya sistemi kayıtları |
 
 - **"Ölçülemeyen" bir hatadır denmez.** Nedenleri tek tek ayıramayız. Bildiğimiz, hangi klasörlerin erişilemediği; boyutlarını bilmeyiz ve uydurmayız.
-- **Ölçülen toplam kullanılanı aşabilir.** APFS'te kopyalanan dosyalar (clone) aynı blokları paylaşır ama her biri tam boyut bildirir. Bu durumda "ölçülemeyen" 0 olur, fazlalık `sharedExcess` alanında verilir ve arayüz "kopyalar alan paylaşıyor" notu gösterir.
+- **Ölçülen toplam kullanılanı aşabilir.** En olası neden APFS'te kopyalanan dosyalardır (clone): aynı blokları paylaşırlar ama her biri tam boyut bildirir. Tarama sırasında değişen dosyalar da buna yol açabilir ve neden kesin olarak belirlenemez. Bu durumda "ölçülemeyen" 0 olur, fazlalık `sharedExcess` alanında verilir. Arayüz kesin konuşmaz, yalnız "bazı dosyalar alan paylaşıyor olabilir" der.
 - **Harici diskler:** İlk sürüm yalnız başlangıç diskini kapsar.
 
 ## 5. Çift sayımı önleme
@@ -100,6 +100,12 @@ Onaylı tasarımdaki dört kategori korunur. İki yeni dilim gerekir: **Sistem**
 - Bu kategoriler `ScanCategory` ile aynı şey değildir. O enum temizlik adaylarını sınıflandırır; birleştirmek iki tarafı da bozar.
 - Kategori, temizlik önerisi anlamına gelmez.
 
+### Korunan klasörler
+
+- `isProtected`, kullanıcının koruma listesindeki klasörlerle yerleşik korumalarda (`.git`, sanal makineler, `.docker`, Mail arşivi) `true` olur.
+- Boyutu ölçülür, toplamlara girer ve bütünüyle kendi kategorisine yazılır. İçindeki geliştirici klasörü ayrıca ayrıştırılmaz.
+- Alt öğeleri modele hiç konmaz: `childCount` 0'dır, `children(of:)` boş döner. İçindeki erişim sorunları `issues` içinde korunan klasörün kendi konumuyla görünür; klasör `partial` olur.
+
 ## 8. Ortak veri modeli
 
 ```swift
@@ -128,7 +134,7 @@ struct DiskSummary: Sendable {
     let system: Int64
     let categories: [DiskCategory: DiskSize]
     let unmeasured: Int64         // hiçbir zaman negatif değil
-    let sharedExcess: Int64       // > 0 ise kopyalar alan paylaşıyor
+    let sharedExcess: Int64       // > 0 ise alan paylaşımı olabilir, neden kesin değil
     var used: Int64 { capacity - available }
 }
 
@@ -158,8 +164,16 @@ struct DiskNode: Identifiable, Hashable, Sendable {
     let itemCount: Int
     let childCount: Int
     let access: Access
+    let isProtected: Bool         // true ise alt öğeleri sunulmaz
     let cloudOnly: Bool
     let linkedElsewhere: Bool
+}
+
+/// Bir kategorinin en üst klasörlerinden biri.
+struct DiskCategoryEntry: Identifiable, Hashable, Sendable {
+    let node: DiskNode            // node.size: klasörün toplam boyutu
+    let categorySize: DiskSize    // yalnız bu kategoriye ait kısmı
+    var id: DiskNode.ID { node.id }
 }
 
 /// Biten ya da iptal edilen analizin değişmez sonucu.
@@ -176,7 +190,7 @@ struct DiskMap: Sendable {
     func node(_ id: DiskNode.ID) -> DiskNode?
     func path(to id: DiskNode.ID) -> [DiskNode]               // kökten öğeye, gezinme çubuğu için
     func children(of id: DiskNode.ID, limit: Int) -> [DiskNode]   // büyükten küçüğe
-    func top(in category: DiskCategory, limit: Int) -> [DiskNode] // kategorinin en üst klasörleri
+    func top(in category: DiskCategory, limit: Int) -> [DiskCategoryEntry] // `categorySize`a göre
 }
 
 struct DiskMapProgress: Sendable {
@@ -206,7 +220,7 @@ Arayüzü ilgilendiren kurallar:
 
 - **`denied` öğede boyut 0 gelir, ama "0 GB" yazılmaz.** "Erişilemedi" gösterilir.
 - **`partial` öğede** boyut "en az" diye sunulur.
-- **Kategori görünümü ile klasör görünümü farklı toplam verebilir.** Klasörde alt öğelerin hepsi vardır. `top(in:)` yalnız o kategoriye ait payı döndürür; Belgeler'deki `node_modules` orada görünmez.
+- **Kategori görünümü ile klasör görünümü farklı toplam verebilir.** `top(in:)` ikisini ayrı verir: `node.size` klasörün toplamı, `categorySize` yalnız o kategorinin payıdır. Belgeler'deki `node_modules` ilkine girer, ikincisine girmez. Bir kategorideki bütün `categorySize` değerlerinin toplamı `summary.categories` değerine eşittir.
 - **Yüzde verilmez.** Toplam iş baştan bilinmiyor. İlerleme, ölçülen boyut ve öğe sayısıyla gösterilir.
 - **Kimlikler kalıcı değildir.** Yeniden taramada seçimi korumak için `location` kullanılır.
 - **Petek hücreleri** `summary` değerlerinden kapasiteye orantılı dağıtılır. `sharedExcess > 0` ise kategoriler `used − system` toplamına ölçeklenir; listede ölçülen boyut yazılır.
@@ -236,14 +250,16 @@ Testler yalnız geçici dizinde yapay dosyalarla çalışır.
 
 ## 11. Önerilen PR'lar
 
-1. **Model ve örnek motor:** Tipler ve onaylı tasarımdaki 512 / 384 / 128 GB verisini üreten `SampleDiskMapEngine`. Arayüz bununla başlayabilir.
+1. **Model ve örnek motor:** Tipler ve onaylı tasarımdaki 512 / 384 / 128 GB verisini üreten `SampleDiskMapEngine`. Senaryolar: normal, erişim reddedilmiş, korunan klasör, iptal edilmiş analiz, ölçülemeyen alan ve olası alan paylaşımı. Arayüz bununla başlayabilir.
 2. **Gerçek motor:** Gezinme, hesap, kategoriler, testler. Öncesinde bölüm 2'deki test hesabı denemesi.
 3. **Kalıcı klasör izni:** Seçenek B onaylanırsa, geri alma kayıtlarıyla ortak.
 
-## 12. Birlikte karar verilecekler
+## 12. Kararlar
 
-1. **İzin:** İlk sürüm mevcut izinlerle çıksın, klasör her açılışta seçilsin mi? *Öneri: evet.*
-2. **Yeni dilimler:** Peteğe "Sistem" ve "Ölçülemeyen" eklensin mi? *Öneri: evet; yoksa toplam tutmaz ya da "Diğer" yanıltıcı olur.*
-3. **Koruma listesi:** Kullanıcının koruduğu klasörler haritada ölçülsün mü? *Öneri: ölçülsün ama içi açılmasın; koruma temizliği engeller, harita bir şey değiştirmez.*
-4. **İptal edilen tarama:** Kısmi harita "eksik" etiketiyle gösterilsin mi? *Öneri: evet.*
-5. **`/Library` kategorisi:** "Diğer" mi, "Sistem" mi? *Öneri: "Diğer"; "Sistem" yalnız macOS birimlerini göstersin.*
+1. **İzin:** İlk sürüm mevcut izinlerle çıkar; klasör her açılışta seçilir.
+2. **Dilimler:** Peteğe "Sistem" ve "Ölçülemeyen" eklenir.
+3. **Korunan klasörler:** Ölçülür, içleri açılmaz (bölüm 7).
+4. **İptal edilen analiz:** Kısmi sonuçlarla gösterilir.
+5. **`/Library`:** "Diğer" kategorisinde kalır; `/Library/Developer` geliştirici sayılır.
+
+Gerçek motor, bölüm 2'deki izin denemeleri test hesabında tamamlanınca başlar.
