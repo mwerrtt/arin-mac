@@ -111,6 +111,50 @@ final class CleanupSessionTests: XCTestCase {
         XCTAssertEqual(utimensat(AT_FDCWD, url(path).path, &times, AT_SYMLINK_NOFOLLOW), 0)
     }
 
+    // MARK: Disk identity
+
+    /// Answers for one item by name; everything else is on "disk".
+    private final class Disks: VolumeIdentifying, @unchecked Sendable {
+        private let lock = NSLock()
+        private var odd: (name: String, answers: [String?])?
+        init(_ name: String? = nil, _ answers: [String?] = []) { odd = name.map { ($0, answers) } }
+        func volumeID(of url: URL) -> String? {
+            lock.withLock {
+                guard let odd, odd.name == url.lastPathComponent else { return "disk" }
+                if odd.answers.count > 1 { return self.odd!.answers.removeFirst() }
+                return odd.answers[0]
+            }
+        }
+    }
+
+    func testOnlyTheItemWithAnUncertainDiskStaysInPlace() async throws {
+        let report = await FileScanEngine(volumes: Disks()).start(request).report
+        let plan = try await CleanupPlanner(request: request, volumes: Disks())
+            .plan(report, selection: Set(ScanReport.countable(report.items).map(\.id)))
+        XCTAssertEqual(plan.entries.count, 5)
+        // Swapped while its content is measured: the first answer is still right.
+        let session = CleanupSession(plan: plan, request: request, mode: .moveToTrash, apps: Apps(),
+                                     trash: FolderTrash(folder: trashFolder), volumes: Disks("Tool.dmg", ["disk", "other"]))
+        let result = await session.result
+        XCTAssertEqual(statuses(result)["Tool.dmg"], .skipped(.volumeIdentityChanged))
+        XCTAssertTrue(exists("Downloads/Tool.dmg"))
+        XCTAssertEqual(result.trashed.count, 4)
+        XCTAssertEqual(result.completion, .completed)
+    }
+
+    func testItemWithoutDiskIdentityIsNeverMoved() async throws {
+        let report = await FileScanEngine(volumes: Disks()).start(request).report
+        let plan = try await CleanupPlanner(request: request, volumes: Disks())
+            .plan(report, selection: Set(ScanReport.countable(report.items).map(\.id)))
+        for answer in [nil, "", " "] as [String?] {
+            let session = CleanupSession(plan: plan, request: request, mode: .moveToTrash, apps: Apps(),
+                                         trash: FolderTrash(folder: trashFolder), volumes: Disks("big.bin", [answer]))
+            let result = await session.result
+            XCTAssertEqual(statuses(result)["big.bin"], .skipped(.volumeIdentityUnavailable))
+            XCTAssertTrue(exists("big.bin"))
+        }
+    }
+
     // MARK: Moving
 
     func testMoveToTrashMovesEveryEntryAndReportsProgress() async throws {
