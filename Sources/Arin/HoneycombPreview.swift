@@ -84,6 +84,8 @@ private struct GlassCell: View {
 }
 
 struct HoneycombPreview: View {
+    @State private var panel: MapPanel?
+    @AppStorage("beeTalk") private var talk = BeeTalk.important
     @State private var listMode = false
     @State private var scenario = SampleDiskMapEngine.Scenario.unmeasured
     @State private var session: DiskMapSession?
@@ -147,8 +149,13 @@ struct HoneycombPreview: View {
 
     private var controls: some View {
         HStack {
-            Text("Disk haritası").font(.system(size: 28, weight: .bold))
+            Text("Disk haritası").font(.system(size: 26, weight: .bold)).lineLimit(1).minimumScaleFactor(0.75)
             Spacer()
+            Button("Ara", systemImage: "magnifyingglass") { panel = .search }
+                .keyboardShortcut("f", modifiers: .command).help("Haritada ara (⌘F)")
+                .disabled(result == nil || collecting)
+            Button("Öneriler", systemImage: "lightbulb") { panel = .tips }
+                .help("Önerileri incele").disabled(result == nil || collecting)
             if path.isEmpty {
                 Menu {
                     ForEach(SampleDiskMapEngine.Scenario.allCases, id: \.self) { value in
@@ -230,6 +237,18 @@ struct HoneycombPreview: View {
                 sidebar(layout).frame(width: 290)
             }
         }.padding(.horizontal, 42).padding(.vertical, 14)
+        .sheet(item: $panel) { mode in
+            if let result {
+                MapExplorer(map: result, panel: mode) { hit in
+                    after = false
+                    landing = nil
+                    hover = nil
+                    path = hit.path
+                    selected = hit.index
+                    panel = nil
+                }
+            }
+        }
         .onAppear { if session == nil && result == nil { start(scenario, instant: true) } }
         .task(id: session?.id) { await listen() }
         .onDisappear {
@@ -451,6 +470,12 @@ struct HoneycombPreview: View {
                 Divider().padding(.vertical, 6)
                 Text(group.notMeasured ? "Ölçülmedi" : group.node?.access == .denied ? "Boyut bilinmiyor" : listMode ? "Alan payı · \(layout.share(selected))" : "\(layout.cells.filter { $0.category == selected }.count) petek  ·  \(layout.share(selected))")
                     .font(.headline).monospacedDigit()
+                if showBee && talk.speaks(important: group.role == .protected || group.node?.access == .denied || (after && selected == 4)) {
+                    Button { panel = .tips } label: {
+                        Label(group.role == .protected ? "İçerik korumalı" : "Bız’ın önerilerine bak", systemImage: "bubble.left.fill")
+                            .padding(8).background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 11))
+                    }.buttonStyle(.plain).disabled(running)
+                }
                 Text(after && path.isEmpty && selected == 4 ? "Örnek ölçümde boş alan 128 GB’tan 136 GB’a çıktı." : group.suggestion)
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if group.role == .unknown && incomplete {

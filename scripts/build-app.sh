@@ -30,7 +30,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil --convert icns "$iconset" --output "$assets/Arin.icns"
 cp Resources/Biz.png Resources/HistoryBee.png docs/concepts/{scan,results,map,protection,history,expert}-dark.png "$assets/"
-cp -R Resources/Bee "$assets/"
+cp -R Resources/Bee Resources/Honey "$assets/"
 for arch in arm64 x86_64; do
   xcrun swiftc -target "$arch-apple-macos14.0" -O Sources/Arin/*.swift -o ".build/Arin-$arch"
 done
