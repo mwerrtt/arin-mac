@@ -14,7 +14,7 @@ let package = Package(
             exclude: ["Sources/Sade", "Tests", "scripts", "dist", "LICENSE", "README.md",
                       "PLAN.md", "SECURITY.md", "CONTRIBUTING.md", "docs/preview.png", "docs/concepts/A.png", "docs/concepts/B.png",
                       "docs/concepts/C.png", "docs/concepts/A2.png", "docs/concepts/A2-dark.png",
-                      "docs/concepts/biz-settings-dark.png", "docs/concepts/menu-dark.png", "docs/concepts/v0.2.0"],
+                      "docs/concepts/biz-settings-dark.png", "docs/concepts/menu-dark.png", "docs/concepts/v0.2.0", "docs/architecture"],
             sources: ["Sources/Arin"],
             resources: [.copy("Resources/Biz.png"), .copy("Resources/Bee")] + previews
         ),
