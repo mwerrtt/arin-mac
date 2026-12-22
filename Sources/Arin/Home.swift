@@ -10,6 +10,7 @@ struct Home: View {
     @State private var failed = false
     @StateObject private var scan = Inspection()
     @State private var setup = false
+    @State private var section: Design?
     @State private var design: Design?
 
     var body: some View {
@@ -18,7 +19,11 @@ struct Home: View {
             let scale = min(width / 980, proxy.size.height / 604)
             VStack(spacing: 0) {
                 header
-                if scan.session != nil {
+                if section == .map {
+                    HoneycombPreview()
+                } else if section == .history {
+                    CleanupHistoryView()
+                } else if scan.session != nil {
                     InspectionProgress(scan: scan)
                 } else if let report = scan.report {
                     if report.completion == .completed {
@@ -154,17 +159,21 @@ struct Home: View {
     }
 
     private func tab(_ name: String, _ icon: String, _ target: Design?) -> some View {
-        Button {
-            if let target { design = target } else { scan.reset(); refresh() }
+        let active = section == target
+        return Button {
+            if target == .map || target == .history { section = target }
+            else if let target { design = target }
+            else if section != nil { section = nil; refresh() }
+            else { scan.reset(); refresh() }
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon).font(.system(size: 23))
                 Text(name).font(.system(size: 14, weight: .medium))
             }.frame(width: 137, height: 61)
-                .foregroundStyle(target == nil ? Color.accentColor : Color.primary.opacity(0.8))
-                .background(target == nil ? Color.accentColor.opacity(0.15) : .clear, in: Capsule())
+                .foregroundStyle(active ? Color.accentColor : Color.primary.opacity(0.8))
+                .background(active ? Color.accentColor.opacity(0.15) : .clear, in: Capsule())
                 .contentShape(Capsule())
-        }.buttonStyle(.plain).disabled(scan.session != nil).help(target == nil ? "Ana ekrana dön" : "\(name) tasarımını önizle")
+        }.buttonStyle(.plain).disabled(scan.session != nil).help(target == .map ? "Disk haritası" : target == .history ? "Temizlik geçmişi" : target == nil ? "Ana ekrana dön" : "\(name) tasarımını önizle")
     }
 }
 
