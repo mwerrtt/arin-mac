@@ -141,6 +141,8 @@ enum FreeSpace {
 /// Puts items back from the Trash. Never overwrites: a taken location is a
 /// conflict that the user resolves with "keep both" or "skip".
 struct TrashRestorer: Sendable {
+    var volumes: any VolumeIdentifying = SystemVolumeIdentity()
+
     /// - Parameter decide: Asked once per conflict, unless an earlier answer had
     ///   `applyToAll`. Called off the main thread; hop to the main actor for UI.
     ///   The "apply to all" answer lasts for this call only.
@@ -157,24 +159,15 @@ struct TrashRestorer: Sendable {
 
     private func restore(_ record: TrashRecord, remembered: inout RestoreDecision.Choice?,
                          decide: @Sendable (RestoreConflict) async -> RestoreDecision) async -> RestoreOutcome.Status {
-        // Still the same item in the Trash?
-        let trashed: ScanEntry
-        switch ScanEntry.read(record.trashed) {
-        case let .success(entry): trashed = entry
-        case .failure(.vanished): return .skipped(.notInTrash)
-        case .failure(.denied): return .skipped(.permissionDenied)
-        case .failure(.failed): return .failed(.other)
+        let before: Verified
+        switch verify(record) {
+        case let .passed(value): before = value
+        case let .refused(status): return status
         }
-        guard trashed.id == record.item.id else { return .skipped(.identityChanged) }
-
-        // The folder it came from must still be there; it is never recreated.
-        guard case let .success(parent) = ScanEntry.read(record.original.deletingLastPathComponent()),
-              parent.isDirectory else { return .skipped(.originalFolderMissing) }
-
         switch ExclusiveMove.move(record.trashed, to: record.original) {
         case 0: return .restored(record.original)
         case EEXIST, ENOTEMPTY: break
-        case let code: return Self.status(for: code)
+        case let code: return status(for: code, record)
         }
 
         // The original location is taken.
@@ -187,22 +180,79 @@ struct TrashRestorer: Sendable {
             choice = decision.choice
         }
         guard choice == .keepBoth else { return .skipped(.conflictSkipped) }
+
+        // The answer may have taken minutes. What was true before it proves nothing now:
+        // the Trash may be emptied, the disk swapped or the folder replaced.
+        switch verify(record) {
+        case let .passed(now): guard now.folder == before.folder else { return .skipped(.originalFolderChanged) }
+        case let .refused(status): return status
+        }
         for number in 2...999 {
-            let candidate = ExclusiveMove.numbered(record.original, number, isDirectory: trashed.isDirectory)
+            let candidate = ExclusiveMove.numbered(record.original, number, isDirectory: before.isDirectory)
             switch ExclusiveMove.move(record.trashed, to: candidate) {
             case 0: return .restoredAsCopy(candidate)
             case EEXIST, ENOTEMPTY: continue
-            case let code: return Self.status(for: code)
+            case let code: return status(for: code, record)
             }
         }
         return .failed(.other)
     }
 
-    private static func status(for code: Int32) -> RestoreOutcome.Status {
+    // MARK: Checks
+
+    private struct Verified {
+        let isDirectory: Bool
+        /// The folder the item goes back to.
+        let folder: ScanItem.ID
+    }
+
+    private enum Verification {
+        case passed(Verified)
+        case refused(RestoreOutcome.Status)
+    }
+
+    /// The same item in the Trash, the disk it was moved on, and the folder it came from.
+    private func verify(_ record: TrashRecord) -> Verification {
+        let trashed: ScanEntry
+        switch ScanEntry.read(record.trashed) {
+        case let .success(entry): trashed = entry
+        case .failure(.vanished):
+            // Only gone from the Trash if this still is the Trash of that disk.
+            let problem = volumeProblem(record, at: record.trashed.deletingLastPathComponent())
+            return .refused(.skipped(problem ?? .notInTrash))
+        case .failure(.denied): return .refused(.skipped(.permissionDenied))
+        case .failure(.failed): return .refused(.failed(.other))
+        }
+        if let problem = volumeProblem(record, at: record.trashed) { return .refused(.skipped(problem)) }
+        guard trashed.id == record.item.id else { return .refused(.skipped(.identityChanged)) }
+
+        // The folder must still be there; it is never recreated.
+        let folder = record.original.deletingLastPathComponent()
+        switch ScanEntry.read(folder) {
+        case let .success(parent) where parent.isDirectory:
+            if let problem = volumeProblem(record, at: folder) { return .refused(.skipped(problem)) }
+            return .passed(Verified(isDirectory: trashed.isDirectory, folder: parent.id))
+        case .success, .failure(.vanished): return .refused(.skipped(.originalFolderMissing))
+        case .failure(.denied): return .refused(.skipped(.permissionDenied))
+        case .failure(.failed): return .refused(.failed(.other))
+        }
+    }
+
+    /// Asks the system every time, like the check before the move to the Trash.
+    private func volumeProblem(_ record: TrashRecord, at url: URL) -> RestoreSkipReason? {
+        guard case let .identified(expected) = record.item.volume, FileIdentity.isUsable(expected),
+              case let .identified(current) = ScanVolume(volumes.volumeID(of: url)) else { return .volumeIdentityUnavailable }
+        return FileIdentity.isSame(current, expected) ? nil : .volumeIdentityChanged
+    }
+
+    private func status(for code: Int32, _ record: TrashRecord) -> RestoreOutcome.Status {
         switch code {
-        case EACCES, EPERM, EROFS: .skipped(.permissionDenied)
-        case ENOENT: .skipped(.notInTrash)
-        default: .failed(.other)
+        case EACCES, EPERM, EROFS: return .skipped(.permissionDenied)
+        case ENOENT:
+            // The item, the folder or the whole disk went away since the check: look which.
+            if case let .refused(status) = verify(record) { return status }
+            return .failed(.other)
+        default: return .failed(.other)
         }
     }
 }

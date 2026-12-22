@@ -408,4 +408,124 @@ final class CleanupSessionTests: XCTestCase {
         XCTAssertEqual(status["com.example.video"], .skipped(.identityChanged))
         XCTAssertFalse(exists("Downloads"), "The folder is not recreated")
     }
+
+    // MARK: Changes while the user decides
+
+    /// One disk for everything, which a test can swap or take away.
+    private final class SwitchableDisk: VolumeIdentifying, @unchecked Sendable {
+        private let lock = NSLock()
+        private var id: String?
+        init(_ id: String?) { self.id = id }
+        func become(_ new: String?) { lock.withLock { id = new } }
+        func volumeID(of url: URL) -> String? { lock.withLock { id } }
+    }
+
+    /// Restores Tool.dmg into a taken location and runs `change` before answering "keep both".
+    private func restoreTool(change: @escaping @Sendable (TrashRecord, SwitchableDisk) throws -> Void)
+        async throws -> (status: RestoreOutcome.Status, tool: TrashRecord) {
+        let result = try await moveAll()
+        let tool = try XCTUnwrap(result.trashed.first { $0.original.lastPathComponent == "Tool.dmg" })
+        guard case let .identified(id) = tool.item.volume else { throw XCTSkip("no disk identity here") }
+        try write("Downloads/Tool.dmg", 10, byte: 1)
+        let disk = SwitchableDisk(id)
+        let restore = await TrashRestorer(volumes: disk).restore([tool]) { _ in
+            do { try change(tool, disk) } catch { XCTFail("\(error)") }
+            return RestoreDecision(choice: .keepBoth)
+        }
+        return (try XCTUnwrap(restore.outcomes.first?.status), tool)
+    }
+
+    private func isInTrash(_ record: TrashRecord) -> Bool {
+        guard case let .success(entry) = ScanEntry.read(record.trashed) else { return false }
+        return entry.id == record.item.id
+    }
+
+    func testUnchangedAfterTheDecisionIsRestored() async throws {
+        let (status, _) = try await restoreTool { _, _ in }
+        XCTAssertEqual(status, .restoredAsCopy(url("Downloads/Tool 2.dmg")))
+    }
+
+    func testItemReplacedInTheTrashDuringTheDecisionIsLeftAlone() async throws {
+        let (status, tool) = try await restoreTool { tool, _ in
+            try FileManager.default.moveItem(at: tool.trashed, to: tool.trashed.appendingPathExtension("old"))
+            try Data(count: 7).write(to: tool.trashed)
+        }
+        XCTAssertEqual(status, .skipped(.identityChanged))
+        XCTAssertEqual(try Data(contentsOf: tool.trashed).count, 7)
+        XCTAssertFalse(exists("Downloads/Tool 2.dmg"))
+    }
+
+    func testTrashEmptiedDuringTheDecision() async throws {
+        let (status, _) = try await restoreTool { tool, _ in try FileManager.default.removeItem(at: tool.trashed) }
+        XCTAssertEqual(status, .skipped(.notInTrash))
+    }
+
+    func testFolderReplacedDuringTheDecisionIsNotAccepted() async throws {
+        let (status, tool) = try await restoreTool { tool, _ in
+            let folder = tool.original.deletingLastPathComponent()
+            try FileManager.default.moveItem(at: folder, to: folder.deletingLastPathComponent().appending(path: "Moved"))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
+        XCTAssertEqual(status, .skipped(.originalFolderChanged))
+        XCTAssertTrue(isInTrash(tool))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url("Downloads").path), [])
+    }
+
+    func testFolderRemovedDuringTheDecision() async throws {
+        let (status, tool) = try await restoreTool { tool, _ in
+            try FileManager.default.removeItem(at: tool.original.deletingLastPathComponent())
+        }
+        XCTAssertEqual(status, .skipped(.originalFolderMissing))
+        XCTAssertTrue(isInTrash(tool))
+        XCTAssertFalse(exists("Downloads"))
+    }
+
+    func testDiskChangedDuringTheDecision() async throws {
+        let (swapped, tool) = try await restoreTool { _, disk in disk.become("other") }
+        XCTAssertEqual(swapped, .skipped(.volumeIdentityChanged))
+        XCTAssertTrue(isInTrash(tool))
+        XCTAssertFalse(exists("Downloads/Tool 2.dmg"))
+    }
+
+    func testDisconnectedDiskIsNotReportedAsAnEmptiedTrash() async throws {
+        let (status, _) = try await restoreTool { tool, disk in
+            // Without the disk, its paths are gone as well.
+            try FileManager.default.removeItem(at: tool.trashed)
+            disk.become(nil)
+        }
+        XCTAssertEqual(status, .skipped(.volumeIdentityUnavailable))
+    }
+
+    func testRememberedChoiceIsCheckedForEveryItem() async throws {
+        let result = try await moveAll()
+        let records = ["Tool.dmg", "big.bin"].compactMap { name in
+            result.trashed.first { $0.original.lastPathComponent == name }
+        }
+        XCTAssertEqual(records.count, 2)
+        guard case let .identified(id) = records[0].item.volume else { throw XCTSkip("no disk identity here") }
+        try write("Downloads/Tool.dmg", 10)
+        try write("big.bin", 10)
+        let disk = SwitchableDisk(id), asked = Counter()
+        let restore = await TrashRestorer(volumes: disk).restore(records) { _ in
+            await asked.increment()
+            disk.become("other")
+            return RestoreDecision(choice: .keepBoth, applyToAll: true)
+        }
+        let questions = await asked.value
+        XCTAssertEqual(questions, 1)
+        XCTAssertEqual(restore.outcomes.map(\.status), [.skipped(.volumeIdentityChanged), .skipped(.volumeIdentityChanged)])
+        XCTAssertTrue(records.allSatisfy(isInTrash))
+    }
+
+    func testRestoreNeedsAKnownDiskFromTheStart() async throws {
+        let result = try await moveAll()
+        for (id, reason) in [(nil, .volumeIdentityUnavailable), (" ", .volumeIdentityUnavailable),
+                             ("other", .volumeIdentityChanged)] as [(String?, RestoreSkipReason)] {
+            let restore = await TrashRestorer(volumes: SwitchableDisk(id)).restore(result.trashed) { _ in
+                RestoreDecision(choice: .keepBoth)
+            }
+            XCTAssertTrue(restore.outcomes.allSatisfy { $0.status == .skipped(reason) })
+        }
+        XCTAssertTrue(result.trashed.allSatisfy(isInTrash))
+    }
 }

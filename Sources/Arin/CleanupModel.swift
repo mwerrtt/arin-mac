@@ -241,6 +241,13 @@ enum RestoreSkipReason: String, Hashable, Sendable {
     case identityChanged
     /// The folder it came from no longer exists.
     case originalFolderMissing
+    /// Another folder took its place while the user was deciding.
+    case originalFolderChanged
+    /// The disk cannot be identified, for example because it was disconnected. Says
+    /// nothing about whether the item is still in the Trash.
+    case volumeIdentityUnavailable
+    /// Another disk than the one the item was moved on.
+    case volumeIdentityChanged
     /// The original location was taken and the user chose to skip.
     case conflictSkipped
     case permissionDenied
