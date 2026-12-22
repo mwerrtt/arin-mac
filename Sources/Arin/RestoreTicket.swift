@@ -27,16 +27,20 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
         case unknown
         /// Back at its original location, through Arın or Finder's "Put Back".
         case restored
-        /// Restored next to an existing item under another name.
+        /// Restored next to an existing item under another name. The new name and place
+        /// are handed to the interface once and are never part of a ticket.
         case restoredAsCopy
         /// Certainly no longer in the Trash, for example because it was emptied.
         case notInTrash
+        /// Given up after a long time without access. Says nothing about the item: it
+        /// may well still be in the Trash.
+        case expiredUnverified
 
         /// Nothing can happen to a closed ticket any more.
         var isClosed: Bool {
             switch self {
             case .pending, .inTrash, .unknown: false
-            case .restored, .restoredAsCopy, .notInTrash: true
+            case .restored, .restoredAsCopy, .notInTrash, .expiredUnverified: true
             }
         }
     }
@@ -68,6 +72,9 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
     /// When the state was last confirmed or changed.
     private(set) var checkedAt: Date
     private(set) var closedAt: Date?
+    /// The first failed check of the current, unbroken loss of access. Further failed
+    /// checks leave it alone; finding the item again clears it.
+    private(set) var unverifiedSince: Date?
 
     /// A new ticket is pending. Save it before the move starts.
     init(id: UUID = UUID(), runID: UUID, itemID: UUID, kind: Kind, identity: FileIdentity,
@@ -99,9 +106,16 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
         guard !state.isClosed, new != .pending else { return false }
         // Being in the Trash requires knowing where.
         if new == .inTrash, trashed == nil { return false }
+        // Only a lasting loss of access can expire.
+        if new == .expiredUnverified, state != .unknown { return false }
         state = new
         checkedAt = date
         if new.isClosed { closedAt = date }
+        switch new {
+        case .unknown: unverifiedSince = unverifiedSince ?? date
+        case .expiredUnverified: break
+        default: unverifiedSince = nil
+        }
         return true
     }
 }
@@ -155,6 +169,8 @@ enum RestoreOffer: Hashable, Sendable {
     enum Reason: Hashable, Sendable {
         /// Restored already, or no longer in the Trash.
         case closed
+        /// Given up without knowing where the item is. Must not be shown as deleted.
+        case expiredUnverified
         /// The original folder is gone. It is not created again.
         case folderMissing
         /// The app quit during the move, and the check at launch is still to come.
@@ -171,7 +187,10 @@ enum RestoreCheck {
 
     /// Brings a ticket in line with the disk: at launch, when the history opens and
     /// right before a restore.
-    static func update(_ ticket: RestoreTicket, with evidence: RestoreEvidence, at date: Date) -> Outcome {
+    /// - Parameter unverifiedDays: See `RestoreRetention.unverifiedDays`. A ticket only
+    ///   expires here, so never without a check that has just failed again.
+    static func update(_ ticket: RestoreTicket, with evidence: RestoreEvidence, at date: Date,
+                       unverifiedDays: Int? = RestoreRetention.unverifiedDays) -> Outcome {
         guard !ticket.state.isClosed else { return .keep(ticket) }
         var ticket = ticket
         if evidence.original == .sameItem {
@@ -192,6 +211,9 @@ enum RestoreCheck {
         case .unreadable:
             ticket.change(to: .unknown, at: date)
         }
+        if RestoreRetention.isExpired(ticket, days: unverifiedDays, now: date) {
+            ticket.change(to: .expiredUnverified, at: date)
+        }
         return .keep(ticket)
     }
 
@@ -199,6 +221,7 @@ enum RestoreCheck {
     static func offer(for ticket: RestoreTicket, with evidence: RestoreEvidence) -> RestoreOffer {
         switch ticket.state {
         case .restored, .restoredAsCopy, .notInTrash: return .unavailable(.closed)
+        case .expiredUnverified: return .unavailable(.expiredUnverified)
         case .pending: return .unavailable(.notChecked)
         case .unknown: return .finder
         case .inTrash: break
@@ -228,7 +251,18 @@ enum RestoreRetention {
         return days > 0 ? days : standard
     }
 
-    /// Only closed tickets ever expire. Open ones stay, however old they are.
+    /// How long a ticket stays open without access before it is closed as
+    /// `expiredUnverified`. Nil: never. The team agreed on `agreedUnverifiedDays`, to
+    /// be switched on only once the test account confirms a lasting access problem.
+    static let unverifiedDays: Int? = nil
+    static let agreedUnverifiedDays = 90
+
+    static func isExpired(_ ticket: RestoreTicket, days: Int?, now: Date) -> Bool {
+        guard let days, ticket.state == .unknown, let since = ticket.unverifiedSince else { return false }
+        return now.timeIntervalSince(since) >= Double(max(1, days)) * 86_400
+    }
+
+    /// Only closed tickets are ever removed. Open ones stay, however old they are.
     static func kept(_ tickets: [RestoreTicket], days: Int, now: Date) -> [RestoreTicket] {
         let limit = now.addingTimeInterval(-Double(max(1, days)) * 86_400)
         return tickets.filter { ticket in

@@ -21,6 +21,7 @@ final class RestoreTicketTests: XCTestCase {
 
     private func closed(_ state: RestoreTicket.State, at date: Date) -> RestoreTicket {
         var ticket = inTrash()
+        if state == .expiredUnverified { ticket.change(to: .unknown, at: date) }
         ticket.change(to: state, at: date)
         return ticket
     }
@@ -122,6 +123,78 @@ final class RestoreTicketTests: XCTestCase {
         XCTAssertEqual(check(ticket, .free, found()).offer, .restore(changed: false, conflict: false))
     }
 
+    // MARK: Lasting loss of access
+
+    private let blocked = RestoreEvidence(original: .free, trash: .unreadable)
+
+    private struct UnexpectedDiscard: Error {}
+
+    /// Checks one ticket on the given days after `start`.
+    private func check(_ ticket: RestoreTicket, on days: [(Double, RestoreEvidence)], limit: Int?) throws -> RestoreTicket {
+        try days.reduce(ticket) { ticket, step in
+            guard case let .keep(updated) = RestoreCheck.update(ticket, with: step.1, at: start + step.0 * day,
+                                                                unverifiedDays: limit) else {
+                throw UnexpectedDiscard()
+            }
+            return updated
+        }
+    }
+
+    func testLostAccessExpiresCountedFromTheFirstFailure() throws {         // G26
+        for ticket in [inTrash(), pending()] {
+            let open = try check(ticket, on: [(0, blocked), (50, blocked), (89.9, blocked)], limit: 90)
+            XCTAssertEqual(open.state, .unknown)
+            XCTAssertEqual(open.unverifiedSince, start, "Başarısız denetim süreyi sıfırlamamalı")
+            XCTAssertNil(open.closedAt)
+            let expired = try check(open, on: [(90, blocked)], limit: 90)
+            XCTAssertEqual(expired.state, .expiredUnverified)
+            XCTAssertEqual(expired.closedAt, start + 90 * day)
+            XCTAssertEqual(RestoreCheck.offer(for: expired, with: blocked), .unavailable(.expiredUnverified))
+        }
+    }
+
+    func testRegainedAccessRestartsThePeriod() throws {                     // G27
+        let seen = RestoreEvidence(original: .free, trash: found())
+        let back = try check(inTrash(), on: [(0, blocked), (80, seen)], limit: 90)
+        XCTAssertEqual(back.state, .inTrash)
+        XCTAssertNil(back.unverifiedSince)
+        let again = try check(back, on: [(85, blocked), (174, blocked)], limit: 90)
+        XCTAssertEqual(again.state, .unknown)
+        XCTAssertEqual(again.unverifiedSince, start + 85 * day)
+        XCTAssertEqual(try check(again, on: [(175, blocked)], limit: 90).state, .expiredUnverified)
+    }
+
+    /// The app was not opened for a long time: what the disk shows now decides.
+    func testLateCheckPrefersWhatItFinds() throws {                         // G28
+        let lost = try check(inTrash(), on: [(0, blocked)], limit: 90)
+        let results: [(RestoreEvidence, RestoreTicket.State)] = [
+            (.init(original: .free, trash: found()), .inTrash),
+            (.init(original: .sameItem, trash: .unreadable), .restored),
+            (.init(original: .free, trash: .absent), .notInTrash)
+        ]
+        for (evidence, state) in results {
+            XCTAssertEqual(try check(lost, on: [(400, evidence)], limit: 90).state, state)
+        }
+    }
+
+    func testExpiryIsOffUntilTheTestAccountResult() throws {                // G29
+        XCTAssertNil(RestoreRetention.unverifiedDays)
+        XCTAssertEqual(RestoreRetention.agreedUnverifiedDays, 90)
+        var ticket = inTrash()
+        for days in [0.0, 1000] {
+            guard case let .keep(updated) = RestoreCheck.update(ticket, with: blocked, at: start + days * day) else { return XCTFail() }
+            ticket = updated
+        }
+        XCTAssertEqual(ticket.state, .unknown)
+    }
+
+    func testOnlyUnknownTicketsCanExpire() {
+        var ticket = inTrash()
+        XCTAssertFalse(ticket.change(to: .expiredUnverified, at: later))
+        XCTAssertEqual(ticket.state, .inTrash)
+        XCTAssertFalse(RestoreRetention.isExpired(ticket, days: 1, now: start + 1000 * day))
+    }
+
     // MARK: Transitions
 
     func testClosedTicketsNeverChange() {                                   // G13
@@ -181,7 +254,22 @@ final class RestoreTicketTests: XCTestCase {
         ticket.folderBookmark = Data([1, 2, 3])
         XCTAssertEqual(try JSONDecoder().decode(RestoreTicket.self, from: JSONEncoder().encode(ticket)), ticket)
         XCTAssertEqual(RestoreTicket.State.allCases.map(\.rawValue),
-                       ["pending", "inTrash", "unknown", "restored", "restoredAsCopy", "notInTrash"])
+                       ["pending", "inTrash", "unknown", "restored", "restoredAsCopy", "notInTrash", "expiredUnverified"])
+    }
+
+    /// A copy's new name and place have no field to be saved in. Adding any field must
+    /// be a deliberate decision, so this lists all of them.
+    func testTicketHasNoFieldForTheNewNameOfACopy() throws {                // G30
+        var ticket = inTrash()
+        ticket.folderBookmark = Data([1])
+        ticket.change(to: .unknown, at: start)
+        ticket.change(to: .restoredAsCopy, at: later)
+        XCTAssertEqual(ticket.closedAt, later)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(ticket)) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["id", "runID", "itemID", "kind", "identity", "original", "folderBookmark",
+                                          "createdAt", "state", "trashed", "checkedAt", "closedAt"])
+        let trashed = try XCTUnwrap(object["trashed"] as? [String: Any])
+        XCTAssertEqual(Set(trashed.keys), ["path", "movedAt", "fingerprint"])
     }
 
     func testPrintingATicketRevealsNoPath() {                               // G16

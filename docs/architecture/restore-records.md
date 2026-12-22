@@ -14,7 +14,7 @@ Bu aşama yalnız **veri modeli ve karar kurallarıdır**. Diske yazma, şifrele
 | `RestoreEvidence` | Diske bakıldığında ne görüldüğü. Depo ve denetim kodu bunu üretir |
 | `RestoreCheck.update` | Kayıt ile görüleni karşılaştırır, yeni durumu verir |
 | `RestoreCheck.offer` | Arayüzün ne sunabileceği: geri al, Finder'a yönlendir ya da hiçbiri |
-| `RestoreRetention` | 30 gün kuralı ve özetleri koruyan kayıtlar |
+| `RestoreRetention` | 30 gün kuralı, özetleri koruyan kayıtlar ve erişim kaybı süresi |
 
 ```
 pending ──▶ inTrash ◀──▶ unknown
@@ -23,6 +23,8 @@ pending ──▶ inTrash ◀──▶ unknown
    ▼                 ▼
 kayıt silinir   restored · restoredAsCopy · notInTrash   (kapalı, bir daha değişmez)
 (taşınmamış)
+
+unknown ──▶ expiredUnverified   (kapalı; yalnız bölüm 4.2'deki süre etkinse)
 ```
 
 `pending` doğrudan `unknown`, `notInTrash` durumuna da geçebilir.
@@ -64,10 +66,29 @@ kayıt silinir   restored · restoredAsCopy · notInTrash   (kapalı, bir daha d
 | G23 | Klasör yer imi bayat | Yenilenir; çözülemezse `unknown` | D, H |
 | G24 | Geri alma sırasında uygulama kapandı | Sonraki denetim: özgün yerdeyse `restored`, Çöp Sepeti'ndeyse `inTrash` | D |
 | G25 | Aynı kayıt için iki geri alma isteği | İkincisi bir şey yapmaz | D |
+| G26 | Erişim 90 gün boyunca kesintisiz yok | İlk başarısız denetimden sayılır, sıfırlanmaz; `expiredUnverified` | M, D |
+| G27 | Süre dolmadan erişim geri geldi, sonra yine kesildi | Süre baştan başlar | M |
+| G28 | Uygulama aylarca açılmadı, erişim artık var | Görülen durum geçerlidir, süre değil | M, D |
+| G29 | Süre henüz etkinleştirilmedi | Kayıt ne kadar beklerse beklesin `unknown` kalır | M |
+| G30 | "İkisini de sakla" ile geri alındı | Yeni ad ve yol kayıtta yok; işlem tarihi var | M, D |
+| G31 | Aynı işlemin sonucu | Yeni konum arayüze döner, depoda ve oturumda kalmaz | D |
 
 D senaryolarında gerçek Çöp Sepeti ve Keychain kullanılmaz.
 
-## 4. Birlikte karar verilecekler
+## 4. Ekip kararları
 
-1. **Uzun süre `unknown` kalan kayıtlar:** Arın Çöp Sepeti'ni hiç okuyamıyorsa kayıtlar sonsuza kadar açık kalır, özetleri de korur. *Öneri: `--trash-probe` sonucu "okunamıyor" çıkarsa, son denetimden 90 gün sonra kapatalım. Sonuç gelene kadar açık kalsınlar.*
-2. **"İkisini de sakla" ile geri alınan öğenin kapandıktan sonra bilgisi:** Yeni adı kayıtta tutulmuyor. *Öneri: tutmayalım; daha az yol saklarız.*
+### 4.1 "İkisini de sakla"
+
+- **Kalıcı kayıtta** yeni ad ve yol tutulmaz. `restoredAsCopy` durumu ve işlem tarihi (`closedAt`) yeterlidir.
+- **İşlem sonucunda** yeni konum arayüze bir kez döner: PR #8'deki `RestoreOutcome.Status.restoredAsCopy(URL)`. Sonuç ekranı yeni adı ve "Finder'da göster" düğmesini bununla gösterir.
+- **Sonuç ekranı kapanınca** arayüz `RestoreResult` değerini bırakır. Depo ve oturum bu sonucun kopyasını tutmaz, günlüğe yazmaz.
+- **Geçmiş ekranı** yalnız "Farklı adla geri yüklendi" yazar.
+
+### 4.2 Uzun süre `unknown` kalan kayıtlar
+
+- **Şimdilik kapalı:** `RestoreRetention.unverifiedDays` değeri `nil`, yani hiçbir kayıt bu yolla kapanmaz. Test hesabındaki `--trash-probe` kalıcı bir erişim sorunu doğrularsa 90 gün (`agreedUnverifiedDays`) etkinleştirilir.
+- **Süre,** kesintisiz erişim kaybının ilk başarısız denetiminden başlar (`unverifiedSince`). Sonraki başarısız denetimler sıfırlamaz. Öğe yeniden görülürse süre silinir; sonraki kayıpta baştan başlar.
+- **Kapanma,** yalnız yeni bir denetim de başarısız olduğunda gerçekleşir. Uygulama aylarca açılmadıysa önce diske bakılır; öğe bulunursa kayıt açık kalır.
+- **Durum** `expiredUnverified` olur. Öğenin silindiği ya da Çöp Sepeti'nde olmadığı anlamına gelmez; arayüz de böyle göstermez. Yalnız geri alma kaydı kapanır, öğeye dokunulmaz. Kapanan kayıt diğerleri gibi 30 gün sonra silinir.
+
+**Etkinleştirmeden önce bakılacak:** Bağlı olmayan harici disk de bugün "erişim yok" sayılıyor. 90 gün takılmayan bir diskteki kayıtlar da kapanır. Depo PR'ında bu iki durumu ayırıp ayırmayacağımıza karar vermeliyiz.
