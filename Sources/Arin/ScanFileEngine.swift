@@ -6,11 +6,13 @@ struct FileScanEngine: ScanEngine {
     var progressInterval: Duration = .milliseconds(100)
     /// Test hook: runs after a directory is listed, before its entries are inspected.
     var didList: (@Sendable (URL) -> Void)?
+    var volumes: any VolumeIdentifying = SystemVolumeIdentity()
 
     func start(_ request: ScanRequest) -> ScanSession {
         let hook = didList
+        let volumes = volumes
         return ScanSession(request: request, totalItems: nil, progressInterval: progressInterval) { run in
-            let walker = ScanWalker(request: request, run: run, didList: hook)
+            let walker = ScanWalker(request: request, run: run, didList: hook, volumes: volumes)
             try await walker.scan()
         }
     }
@@ -77,8 +79,13 @@ final class ScanWalker {
     /// Files with several hard links whose space is already counted.
     private var countedLinks = Set<ScanItem.ID>()
     private var pending = 0
+    private let volumes: any VolumeIdentifying
+    /// The disk of the root being scanned; nothing on another disk is listed. Asked for
+    /// every root, not kept by device number, which another disk can take over.
+    private var volume = ScanVolume.unavailable
 
-    init(request: ScanRequest, run: ScanRun, didList: (@Sendable (URL) -> Void)?) {
+    init(request: ScanRequest, run: ScanRun, didList: (@Sendable (URL) -> Void)?, volumes: any VolumeIdentifying) {
+        self.volumes = volumes
         self.request = request
         self.rules = ScanRules(request: request)
         self.run = run
@@ -92,6 +99,7 @@ final class ScanWalker {
 
         for root in await roots() {
             try await run.checkpoint()
+            volume = ScanVolume(volumes.volumeID(of: root.url))
             try await start(root)
         }
         await flush()
@@ -106,7 +114,7 @@ final class ScanWalker {
                 try await list(root, category: .other, risk: .protected, reason: reason, root: root)
             } else {
                 await flush()
-                await run.record(ScanItem(id: root.id, location: root.url, parentID: nil, category: .other,
+                await run.record(ScanItem(id: root.id, location: root.url, volume: volume, parentID: nil, category: .other,
                                           logicalSize: root.logicalSize, allocatedSize: root.allocatedSize,
                                           modified: root.modified, risk: .protected, reason: reason))
             }
@@ -232,7 +240,7 @@ final class ScanWalker {
         }
         await flush()
         await run.begin(match.category)
-        await run.record(ScanItem(id: entry.id, location: entry.url, parentID: nil, category: match.category,
+        await run.record(ScanItem(id: entry.id, location: entry.url, volume: volume, parentID: nil, category: match.category,
                                   logicalSize: entry.logicalSize, allocatedSize: entry.allocatedSize,
                                   modified: entry.modified, risk: match.risk, reason: match.reason))
     }
@@ -248,7 +256,7 @@ final class ScanWalker {
         await flush()
         // A folder that holds excluded or protected content is never preselected.
         let risk: ScanRisk = size.withheld && risk == .low ? .review : risk
-        await run.record(ScanItem(id: entry.id, location: entry.url, parentID: parentID, category: category,
+        await run.record(ScanItem(id: entry.id, location: entry.url, volume: volume, parentID: parentID, category: category,
                                   logicalSize: size.logical, allocatedSize: size.allocated,
                                   modified: entry.modified, risk: risk, reason: reason))
         for (child, childReason) in size.protected {

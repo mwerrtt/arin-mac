@@ -72,6 +72,8 @@ struct ScanItem: Identifiable, Hashable, Sendable {
 
     let id: ID
     let location: URL
+    /// The disk it was on during the scan. Cleanup checks it again.
+    var volume: ScanVolume = .notRecorded
     /// The nearest enclosing item that is also listed in this report, if any.
     let parentID: ID?
     let category: ScanCategory
@@ -81,7 +83,10 @@ struct ScanItem: Identifiable, Hashable, Sendable {
     let risk: ScanRisk
     let reason: ScanReason
 
-    var isRecommended: Bool { risk == .low }
+    /// False when its disk could not be identified. It is listed with its size, but it
+    /// cannot be selected and is in no total, whatever its risk.
+    var isCleanable: Bool { risk != .protected && volume != .unavailable }
+    var isRecommended: Bool { risk == .low && isCleanable }
 }
 
 struct ScanIssue: Hashable, Sendable {
@@ -116,14 +121,15 @@ struct ScanReport: Sendable {
     }
 
     let sessionID: UUID
-    /// Every item once, in discovery order. Protected items are included for display.
+    /// Every item once, in discovery order. Items that cannot be cleaned are included
+    /// for display.
     let items: [ScanItem]
     /// Skipped or unreadable locations.
     let issues: [ScanIssue]
     let completion: Completion
     let elapsed: Duration
-    /// Deduplicated totals per category. Protected items and items already
-    /// covered by a listed ancestor are not counted.
+    /// Deduplicated totals per category. Items that cannot be cleaned and
+    /// items already covered by a listed ancestor are not counted.
     let totals: [ScanCategory: Total]
     /// Deduplicated total of low-risk items, which the interface may preselect.
     let recommended: Total
@@ -155,13 +161,13 @@ struct ScanReport: Sendable {
         }
     }
 
-    /// Items whose space is counted: not protected, and not inside another listed
+    /// Items whose space is counted: cleanable, and not inside another listed
     /// item. An ancestor already includes the child's size, and a protected ancestor
     /// protects everything below it.
     static func countable(_ items: [ScanItem]) -> [ScanItem] {
         let listed = Set(items.map(\.id))
         return items.filter { item in
-            guard item.risk != .protected else { return false }
+            guard item.isCleanable else { return false }
             if let parent = item.parentID, parent != item.id, listed.contains(parent) { return false }
             return true
         }

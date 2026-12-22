@@ -14,9 +14,11 @@ struct FileIdentity: Codable, Hashable, Sendable {
 
     /// The only way volumes are compared. A missing identifier, on either side, matches
     /// nothing: two blank ones would be equal without proving anything.
-    func isOn(volume id: String?) -> Bool {
-        guard let id, Self.isUsable(id) else { return false }
-        return id == volumeID
+    func isOn(volume id: String?) -> Bool { Self.isSame(id, volumeID) }
+
+    static func isSame(_ id: String?, _ other: String) -> Bool {
+        guard let id, isUsable(id) else { return false }
+        return id == other
     }
 
     static func isUsable(_ volumeID: String) -> Bool { volumeID.contains { !$0.isWhitespace } }
