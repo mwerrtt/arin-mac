@@ -47,7 +47,7 @@ Geçmiş iki ayrı depodan oluşur. Ayrımın amacı, özetlerin hiçbir zaman y
 
 ### 3.2 Geri alma deposu (korumalı)
 
-> Anahtar, dosya düzeni, yer imleri ve kurtarma için ayrıntılı öneri: [restore-store.md](restore-store.md). Onaylanırsa bölüm 4'teki "depo başına bir dosya" kararı bu depo için kayıt başına dosya olarak değişir.
+> Anahtar, dosya düzeni, yer imleri ve kurtarma için ayrıntılar: [restore-store.md](restore-store.md). Bölüm 4'teki "depo başına bir dosya" kararı bu depo için kayıt başına dosya olarak değişti.
 
 | Tip | Alanlar |
 | --- | --- |
@@ -143,7 +143,7 @@ Not: Çöp Sepeti'ne taşımak alan açmaz. Kavanoz, kullanıcı Çöp Sepeti'ni
 
 - **Özetler:** Yol, dosya adı veya kullanıcı adı yok; yalnız kategori, neden, boyut ve durum kodları.
 - **Geri alma deposu:** Şifreli. Geçmiş silindiğinde depo, Keychain anahtarı ve yer imleri birlikte silinir.
-- **"Geçmişi sil":** Hem özetleri hem biletleri siler. Çöp Sepeti'ndeki öğeler yerinde kalır, ama artık Arın'dan geri alınamaz. Onay penceresi bunu açıkça belirtir; Finder'daki "Geri Koy" bundan etkilenmez.
+- **"Geçmişi sil":** Hem özetleri hem biletleri siler. Çöp Sepeti'ndeki öğeler yerinde kalır, ama artık Arın'dan geri alınamaz. Onay penceresi bunu açıkça belirtir. Finder'daki "Geri Koy" denenebilir, ama çalışacağı garanti edilmez.
 - **Günlükler ve hata raporları:** Yollar `~/…/<kategori>` biçiminde maskelenir. Ağ yok, telemetri yok, dışa aktarma yok.
 - **Testler:** Yalnız geçici dizinde sentetik veri kullanılır. Kullanıcının gerçek Çöp Sepeti ve Keychain'i otomatik testlerde kullanılmaz; Keychain için sahte bir anahtar sağlayıcı kullanılır.
 
