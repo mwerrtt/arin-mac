@@ -5,6 +5,12 @@ struct InspectionSetup: View {
     @State private var roots: [URL] = []
     @State private var projects: [URL] = []
     @State private var discover = false
+    init(roots: [URL] = [], expert: Bool, begin: @escaping (ScanRequest, Bool) -> Void) {
+        _roots = State(initialValue: roots)
+        self.expert = expert
+        self.begin = begin
+    }
+
     let expert: Bool
     let begin: (ScanRequest, Bool) -> Void
 

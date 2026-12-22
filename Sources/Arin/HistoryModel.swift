@@ -1,0 +1,164 @@
+import Foundation
+
+// Data contract for the cleanup history, shared with the SwiftUI layer.
+// Nothing here may hold a path, a file name or a user name: only codes, sizes,
+// dates and random or volume identifiers. Raw values are written to disk, so
+// existing ones must not be renamed.
+
+extension ScanCategory: Codable {}
+extension ScanReason: Codable {}
+extension ScanRisk: Codable {}
+
+/// What happened to one item of a cleanup.
+struct HistoryStatus: Codable, Hashable, Sendable {
+    enum Kind: String, Codable, Hashable, Sendable {
+        /// Not reached yet; only in a running cleanup.
+        case pending
+        case movedToTrash
+        case skipped
+        case failed
+        /// The app quit before the outcome was saved. It may or may not have moved.
+        case unknown
+    }
+
+    let kind: Kind
+    /// Language-independent code for the skip or failure, such as a `CleanupSkipReason`.
+    let code: String?
+
+    private init(_ kind: Kind, code: String? = nil) {
+        self.kind = kind
+        self.code = code
+    }
+
+    static let pending = HistoryStatus(.pending)
+    static let movedToTrash = HistoryStatus(.movedToTrash)
+    static let unknown = HistoryStatus(.unknown)
+
+    static func skipped(_ reason: CleanupSkipReason) -> HistoryStatus {
+        HistoryStatus(.skipped, code: reason.rawValue)
+    }
+
+    /// Takes a coded enum rather than text, so an error message with a path in it
+    /// cannot end up in the history.
+    static func failed<Code: RawRepresentable>(_ code: Code) -> HistoryStatus where Code.RawValue == String {
+        HistoryStatus(.failed, code: code.rawValue)
+    }
+}
+
+struct HistoryItem: Codable, Identifiable, Hashable, Sendable {
+    /// Random. Unrelated to `ScanItem.ID`, which identifies the file on disk.
+    let id: UUID
+    let category: ScanCategory
+    let reason: ScanReason
+    let risk: ScanRisk
+    let logicalSize: Int64
+    let allocatedSize: Int64
+    var status: HistoryStatus
+
+    init(_ item: ScanItem) {
+        id = UUID()
+        category = item.category
+        reason = item.reason
+        risk = item.risk
+        logicalSize = item.logicalSize
+        allocatedSize = item.allocatedSize
+        status = .pending
+    }
+}
+
+/// One cleanup. Dry runs are not recorded.
+struct HistoryRun: Codable, Identifiable, Hashable, Sendable {
+    enum State: String, Codable, Hashable, Sendable {
+        case running
+        case completed
+        /// Stopped by the user: a partial result.
+        case stopped
+        /// The app quit during the cleanup.
+        case interrupted
+    }
+
+    let id: UUID
+    let startedAt: Date
+    /// Nil while running, and when interrupted.
+    var finishedAt: Date?
+    var state: State
+    let appVersion: String?
+    /// UUIDs of the volumes involved.
+    let volumes: [String]
+    /// Measured change of free space during the cleanup, without purgeable space.
+    /// Never mixed with `selected` or `moved`: the Trash still holds the items.
+    var freeSpaceChange: Int64?
+    /// In plan order.
+    var items: [HistoryItem]
+
+    /// Sizes of everything the user selected.
+    var selected: ScanReport.Total { total { _ in true } }
+    /// Sizes of the items moved to the Trash.
+    var moved: ScanReport.Total { total { $0.status == .movedToTrash } }
+
+    private func total(where include: (HistoryItem) -> Bool) -> ScanReport.Total {
+        items.reduce(into: .zero) { total, item in
+            guard include(item) else { return }
+            total.count += 1
+            total.logicalSize += item.logicalSize
+            total.allocatedSize += item.allocatedSize
+        }
+    }
+}
+
+/// Free space of a volume at one moment.
+struct VolumeSample: Codable, Hashable, Sendable {
+    let takenAt: Date
+    /// Free right now, without purgeable data. The honey jar uses this value.
+    let available: Int64
+    /// Purgeable data included. Kept for information only.
+    let availableForImportantUsage: Int64
+    let capacity: Int64
+}
+
+/// The first and last measurement of one volume on one local day.
+struct VolumeDay: Codable, Hashable, Sendable {
+    /// Volume UUID: unlike the device number, it survives a restart.
+    let volumeID: String
+    /// Local calendar day as `yyyy-MM-dd`, fixed when the day's first sample is taken.
+    let day: String
+    var first: VolumeSample
+    /// Nil until a second measurement is taken.
+    var last: VolumeSample?
+
+    /// Real change of free space, whatever caused it. Nil with a single measurement.
+    var difference: Int64? { last.map { $0.available - first.available } }
+    /// The interface celebrates only when this is true.
+    var isCelebration: Bool { (difference ?? 0) > 0 }
+}
+
+/// Why saved history is not available. The interface shows it; nothing is lost silently.
+enum HistoryIssue: String, Hashable, Sendable {
+    /// The file was damaged. It was set aside and a new history was started.
+    case damaged
+    /// The file cannot be read or set aside. It is left alone and nothing is saved.
+    case unreadable
+    /// Written by a newer version of the app. It is left alone and nothing is saved.
+    case newerVersion
+}
+
+enum HistoryError: Error, Equatable {
+    /// Saving is off, see `HistoryStore.issue()`.
+    case unavailable(HistoryIssue)
+    /// Not in the history, for example because the user deleted it meanwhile.
+    case notFound
+    /// The cleanup already ended.
+    case notRunning
+}
+
+enum HistoryRetention {
+    /// UserDefaults key for the number of days summaries are kept.
+    static let key = "historyDays"
+    static let standard = 90
+
+    /// Falls back to the default when the value is missing or makes no sense.
+    static func days(_ defaults: UserDefaults = .standard) -> Int {
+        let days = defaults.integer(forKey: key)
+        return days > 0 ? days : standard
+    }
+}

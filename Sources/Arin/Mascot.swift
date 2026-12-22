@@ -24,14 +24,8 @@ struct Mascot: View {
             ZStack(alignment: .leading) {
                 trail.frame(width: length * 0.49, height: length * 0.46)
                     .offset(x: length * 0.78, y: length * 0.11)
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !floating)) { tick in
-                    let t = tick.date.timeIntervalSinceReferenceDate * 1.65
-                    Image(nsImage: Artwork.bee)
-                        .resizable().interpolation(.high).scaledToFit()
-                        .frame(width: length, height: length)
-                        .rotationEffect(.degrees(floating ? sin(t * 0.7) * 1.5 : 0))
-                        .offset(y: length * 0.04 + (floating ? sin(t) * 4 : 0))
-                }
+                BeeSprite(pose: .scan, playing: floating)
+                    .frame(width: length, height: length)
                 .rotationEffect(.degrees(greeting && active ? -9 : 0))
                 .offset(x: interactive ? pointer.width : 0,
                         y: (interactive ? pointer.height : 0) - (greeting && active ? 13 : 0))

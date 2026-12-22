@@ -6,11 +6,13 @@ import Foundation
 struct CleanupPlanner: Sendable {
     /// The scan's request with the user's current protection list.
     let request: ScanRequest
+    var volumes: any VolumeIdentifying = SystemVolumeIdentity()
     var apps: any RunningApplications = WorkspaceApplications()
 
     func plan(_ report: ScanReport, selection: Set<ScanItem.ID>) async throws -> CleanupPlan {
         guard report.completion == .completed else { throw CleanupError.incompleteScan(report.completion) }
-        let validator = CleanupValidator(request: request, apps: apps)
+        var validator = CleanupValidator(request: request, apps: apps)
+        validator.volumes = volumes
         let selectable = Set(ScanReport.countable(report.items).map(\.id))
         var skipped: [CleanupSkip] = []
 
@@ -25,7 +27,9 @@ struct CleanupPlanner: Sendable {
         var candidates: [ScanItem] = []
         for item in chosen {
             guard selectable.contains(item.id) else {
-                skipped.append(CleanupSkip(itemID: item.id, location: item.location, reason: .notSelectable))
+                let reason: CleanupSkipReason = item.risk != .protected && !item.isCleanable
+                    ? .volumeIdentityUnavailable : .notSelectable
+                skipped.append(CleanupSkip(itemID: item.id, location: item.location, reason: reason))
                 continue
             }
             candidates.append(item)
@@ -61,6 +65,7 @@ struct CleanupPlanner: Sendable {
 /// Runs a plan to the end without controls. Kept for the dry run screens.
 struct CleanupRunner: Sendable {
     let request: ScanRequest
+    var volumes: any VolumeIdentifying = SystemVolumeIdentity()
     var apps: any RunningApplications = WorkspaceApplications()
     var trash: any TrashService = SystemTrash()
 
@@ -70,7 +75,7 @@ struct CleanupRunner: Sendable {
                                  outcomes: plan.entries.map { CleanupOutcome(item: $0.item, status: .skipped(.cancelled)) },
                                  completion: .stopped)
         }
-        let session = CleanupSession(plan: plan, request: request, mode: mode, apps: apps, trash: trash)
+        let session = CleanupSession(plan: plan, request: request, mode: mode, apps: apps, trash: trash, volumes: volumes)
         return await withTaskCancellationHandler {
             await session.result
         } onCancel: {
@@ -96,14 +101,17 @@ final class CleanupSession: Identifiable, Sendable {
 
     init(plan: CleanupPlan, request: ScanRequest, mode: CleanupMode,
          apps: any RunningApplications = WorkspaceApplications(),
-         trash: any TrashService = SystemTrash()) {
+         trash: any TrashService = SystemTrash(),
+         volumes: any VolumeIdentifying = SystemVolumeIdentity()) {
         let (events, continuation) = AsyncStream<CleanupEvent>.makeStream()
         let control = CleanupControl(continuation: continuation)
         self.plan = plan
         self.mode = mode
         self.events = events
         self.control = control
-        let validator = CleanupValidator(request: request, apps: apps)
+        var checks = CleanupValidator(request: request, apps: apps)
+        checks.volumes = volumes
+        let validator = checks
         task = Task.detached(priority: .utility) {
             let access = CleanupAccess.start(request)
             defer { CleanupAccess.stop(access) }

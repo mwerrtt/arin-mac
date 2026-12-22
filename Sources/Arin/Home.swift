@@ -6,10 +6,15 @@ struct Home: View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("mode") private var mode = Mode.standard
     @AppStorage("showBee") private var showBee = true
+    @AppStorage("didWelcome") private var didWelcome = false
+    @AppStorage("beeTalk") private var talk = BeeTalk.important
+    @State private var welcome = false
+    @State private var initialFolder: URL?
     @State private var volume: Volume?
     @State private var failed = false
     @StateObject private var scan = Inspection()
     @State private var setup = false
+    @State private var section: Design?
     @State private var design: Design?
 
     var body: some View {
@@ -18,7 +23,11 @@ struct Home: View {
             let scale = min(width / 980, proxy.size.height / 604)
             VStack(spacing: 0) {
                 header
-                if scan.session != nil {
+                if section == .map {
+                    HoneycombPreview()
+                } else if section == .history {
+                    CleanupHistoryView()
+                } else if scan.session != nil {
                     InspectionProgress(scan: scan)
                 } else if let report = scan.report {
                     if report.completion == .completed {
@@ -40,7 +49,7 @@ struct Home: View {
                         if showBee {
                             VStack(spacing: 20 * scale) {
                                 Mascot().frame(width: 368 * scale, height: 287 * scale)
-                                Text("Küçük bir arı, büyük bir temizlik.")
+                                Text(talk == .frequent ? "Disk haritasında ⌘F ile ara." : "Küçük bir arı, büyük bir temizlik.")
                                     .font(.system(size: 19 * scale, weight: .medium))
                                     .foregroundStyle(.secondary)
                             }
@@ -55,8 +64,19 @@ struct Home: View {
         .ignoresSafeArea(.container, edges: .top)
         .background(scheme == .dark ? Color(white: 0.105) : Color(red: 0.99, green: 0.98, blue: 0.965))
         .frame(minWidth: 790, minHeight: 520)
-        .sheet(isPresented: $setup) {
-            InspectionSetup(expert: mode == .expert) { request, sample in
+        .onAppear {
+            welcome = !didWelcome && !ScanProbe.isRequested && !MapProbe.isRequested
+        }
+        .sheet(isPresented: $welcome) {
+            BeeWelcome { url in
+                initialFolder = url
+                didWelcome = true
+                welcome = false
+            }
+        }
+        .sheet(isPresented: $setup, onDismiss: { initialFolder = nil }) {
+            InspectionSetup(roots: initialFolder.map { [$0] } ?? [], expert: mode == .expert) { request, sample in
+                initialFolder = nil
                 setup = false
                 scan.start(request, sample: sample)
             }
@@ -136,6 +156,9 @@ struct Home: View {
             .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
             .help("İncelenecek klasörleri seç veya örnek verilerle dene.")
             .padding(.top, 38 * scale)
+            if initialFolder != nil {
+                Text("Seçtiğin klasör tarama ekranında hazır.").font(.caption).padding(.top, 6)
+            }
             if mode == .expert {
                 Button { design = .expert } label: {
                     Label("Geliştirici dosyaları", systemImage: "chevron.left.forwardslash.chevron.right")
@@ -154,17 +177,21 @@ struct Home: View {
     }
 
     private func tab(_ name: String, _ icon: String, _ target: Design?) -> some View {
-        Button {
-            if let target { design = target } else { scan.reset(); refresh() }
+        let active = section == target
+        return Button {
+            if target == .map || target == .history { section = target }
+            else if let target { design = target }
+            else if section != nil { section = nil; refresh() }
+            else { scan.reset(); refresh() }
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon).font(.system(size: 23))
                 Text(name).font(.system(size: 14, weight: .medium))
             }.frame(width: 137, height: 61)
-                .foregroundStyle(target == nil ? Color.accentColor : Color.primary.opacity(0.8))
-                .background(target == nil ? Color.accentColor.opacity(0.15) : .clear, in: Capsule())
+                .foregroundStyle(active ? Color.accentColor : Color.primary.opacity(0.8))
+                .background(active ? Color.accentColor.opacity(0.15) : .clear, in: Capsule())
                 .contentShape(Capsule())
-        }.buttonStyle(.plain).disabled(scan.session != nil).help(target == nil ? "Ana ekrana dön" : "\(name) tasarımını önizle")
+        }.buttonStyle(.plain).disabled(scan.session != nil).help(target == .map ? "Disk haritası" : target == .history ? "Temizlik geçmişi" : target == nil ? "Ana ekrana dön" : "\(name) tasarımını önizle")
     }
 }
 
