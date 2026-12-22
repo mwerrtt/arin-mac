@@ -88,6 +88,9 @@ enum ScanProbe {
             emit("trash-probe: planned \(plan.entries.count), moved \(result.trashed.count) " +
                  "(\(Volume.format(result.moved.logicalSize))), failed \(result.failed.count), events \(events), " +
                  "skipped: \(skipped.isEmpty ? "none" : skipped.joined(separator: ", "))")
+            // The sandbox may refuse the Trash as a whole and still allow the items moved here.
+            let readable = result.trashed.filter { if case .success = ScanEntry.read($0.trashed) { true } else { false } }
+            emit("trash-probe: moved items readable in the Trash \(readable.count) of \(result.trashed.count)")
             let restore = await TrashRestorer().restore(result.trashed) { _ in RestoreDecision(choice: .keepBoth) }
             let statuses = Dictionary(grouping: restore.outcomes) { outcome -> String in
                 switch outcome.status {
@@ -98,6 +101,8 @@ enum ScanProbe {
                 }
             }.map { "\($0.key) \($0.value.count)" }.sorted()
             emit("trash-probe: restore " + (statuses.isEmpty ? "nothing" : statuses.joined(separator: ", ")))
+            let left = result.trashed.count - restore.restored.count
+            if left > 0 { emit("trash-probe: \(left) items not restored, use Put Back in Finder") }
         } catch {
             emit("trash-probe: plan failed \(error)")
         }
@@ -112,7 +117,8 @@ enum ScanProbe {
         alert.messageText = "\(plan.entries.count) test öğesi Çöp Sepeti’ne taşınıp geri yüklensin mi?"
         alert.informativeText = (names + more).joined(separator: "\n") +
             "\n\nToplam \(Volume.format(plan.estimate.logicalSize)). Öğeler Çöp Sepeti’ne taşınır ve hemen özgün " +
-            "konumlarına geri yüklenir. Hiçbir dosya silinmez; konum doluysa öğe yeni bir adla geri yüklenir."
+            "konumlarına geri yüklenir. Hiçbir dosya silinmez; konum doluysa öğe yeni bir adla geri yüklenir. " +
+            "macOS geri yüklemeye izin vermezse öğeler Çöp Sepeti’nde kalır; Finder’daki Geri Koy ile geri alabilirsin."
         alert.addButton(withTitle: "Taşı ve geri yükle")
         alert.addButton(withTitle: "Vazgeç")
         NSApp.activate()
