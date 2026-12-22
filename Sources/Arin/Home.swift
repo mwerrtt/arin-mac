@@ -10,7 +10,7 @@ struct Home: View {
     @State private var failed = false
     @StateObject private var scan = Inspection()
     @State private var setup = false
-    @State private var history = false
+    @State private var section: Design?
     @State private var design: Design?
 
     var body: some View {
@@ -19,7 +19,9 @@ struct Home: View {
             let scale = min(width / 980, proxy.size.height / 604)
             VStack(spacing: 0) {
                 header
-                if history {
+                if section == .map {
+                    HoneycombPreview()
+                } else if section == .history {
                     CleanupHistoryView()
                 } else if scan.session != nil {
                     InspectionProgress(scan: scan)
@@ -157,11 +159,11 @@ struct Home: View {
     }
 
     private func tab(_ name: String, _ icon: String, _ target: Design?) -> some View {
-        let active = history ? target == .history : target == nil
+        let active = section == target
         return Button {
-            if target == .history { history = true }
+            if target == .map || target == .history { section = target }
             else if let target { design = target }
-            else if history { history = false; refresh() }
+            else if section != nil { section = nil; refresh() }
             else { scan.reset(); refresh() }
         } label: {
             VStack(spacing: 4) {
@@ -171,7 +173,7 @@ struct Home: View {
                 .foregroundStyle(active ? Color.accentColor : Color.primary.opacity(0.8))
                 .background(active ? Color.accentColor.opacity(0.15) : .clear, in: Capsule())
                 .contentShape(Capsule())
-        }.buttonStyle(.plain).disabled(scan.session != nil).help(target == .history ? "Temizlik geçmişi" : target == nil ? "Ana ekrana dön" : "\(name) tasarımını önizle")
+        }.buttonStyle(.plain).disabled(scan.session != nil).help(target == .map ? "Disk haritası" : target == .history ? "Temizlik geçmişi" : target == nil ? "Ana ekrana dön" : "\(name) tasarımını önizle")
     }
 }
 
