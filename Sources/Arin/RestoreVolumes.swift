@@ -16,11 +16,16 @@ struct MountedVolume: Hashable, Sendable {
         self.root = root.count > 1 && root.hasSuffix("/") ? String(root.dropLast()) : root
     }
 
-    /// The ticket's volume among the connected ones, by UUID only: another disk can
-    /// have the same name and even the same mount path. Two disks with the same UUID,
-    /// such as a block copy, cannot be told apart, so neither is used.
+    /// The ticket's volume among the connected ones.
     static func holding(_ ticket: RestoreTicket, in volumes: [MountedVolume]) -> MountedVolume? {
-        let matches = joiningStartup(volumes).filter { ticket.identity.isOn(volume: $0.id) }
+        only(ticket.identity.volumeID, in: volumes)
+    }
+
+    /// The volume with this UUID. Only the UUID counts: another disk can have the same
+    /// name and even the same mount path. Two disks with the same UUID, such as a block
+    /// copy, cannot be told apart, so neither is used.
+    static func only(_ id: String, in volumes: [MountedVolume]) -> MountedVolume? {
+        let matches = joiningStartup(volumes).filter { FileIdentity.isSame($0.id, id) }
         return matches.count == 1 ? matches[0] : nil
     }
 

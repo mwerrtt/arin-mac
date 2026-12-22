@@ -5,10 +5,12 @@ import Foundation
 struct CleanupPlanner: Sendable {
     /// The scan's request with the user's current protection list.
     let request: ScanRequest
+    var volumes: any VolumeIdentifying = SystemVolumeIdentity()
 
     func plan(_ report: ScanReport, selection: Set<ScanItem.ID>) async throws -> CleanupPlan {
         guard report.completion == .completed else { throw CleanupError.incompleteScan(report.completion) }
-        let validator = CleanupValidator(request: request)
+        var validator = CleanupValidator(request: request)
+        validator.volumes = volumes
         let selectable = Set(ScanReport.countable(report.items).map(\.id))
         var skipped: [CleanupSkip] = []
 
@@ -23,7 +25,9 @@ struct CleanupPlanner: Sendable {
         var candidates: [ScanItem] = []
         for item in chosen {
             guard selectable.contains(item.id) else {
-                skipped.append(CleanupSkip(itemID: item.id, location: item.location, reason: .notSelectable))
+                let reason: CleanupSkipReason = item.risk != .protected && !item.isCleanable
+                    ? .volumeIdentityUnavailable : .notSelectable
+                skipped.append(CleanupSkip(itemID: item.id, location: item.location, reason: reason))
                 continue
             }
             candidates.append(item)
@@ -59,9 +63,11 @@ struct CleanupPlanner: Sendable {
 /// release: nothing is moved or deleted.
 struct CleanupRunner: Sendable {
     let request: ScanRequest
+    var volumes: any VolumeIdentifying = SystemVolumeIdentity()
 
     func run(_ plan: CleanupPlan, mode: CleanupMode = .dryRun) async -> CleanupResult {
-        let validator = CleanupValidator(request: request)
+        var validator = CleanupValidator(request: request)
+        validator.volumes = volumes
         var outcomes: [CleanupOutcome] = []
         for entry in plan.entries {
             guard !Task.isCancelled else {

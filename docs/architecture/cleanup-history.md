@@ -85,6 +85,7 @@ oturum biter            ──────────▶  HistoryRun(state, fre
 
 - **Kaydedici:** `HistoryRecorder`, `CleanupSession`'ın olaylarını dinler. Oturum kodu geçmişten habersiz kalır, testlerde kaydedici çıkarılabilir.
 - **Engelleme:** `pending` bilet diske yazılmadan taşıma başlamaz. Bunun için `CleanupSession`'a öğe başına `willMove` adında küçük bir asenkron kanca eklenir. Bu, PR #8'deki tek API eklemesi olur.
+- **Disk kimliği:** Geri alma kaydı öğeyi disk UUID'siyle bulur, bu yüzden diski doğrulanamayan öğe taşınmaz. Ayrıntılar: [restore-records.md](restore-records.md), bölüm 4.5.
 - **Açılışta uzlaştırma:** Uygulama açılırken `pending` kalan biletler ve `running` kalan oturumlar denetlenir:
   - Öğe özgün yerindeyse (aynı inode) bilet silinir; durum `notMoved` olur.
   - Öğe yerinde yoksa Çöp Sepeti'nde aynı inode aranır. Bulunursa bilet `inTrash` olarak tamamlanır. Çöp Sepeti'nin tamamı arandı ve bulunamadıysa `notInTrash`, erişim yoksa `accessDenied`, disk bağlı değilse `volumeOffline` olur. Ayrıntılar: [restore-records.md](restore-records.md).

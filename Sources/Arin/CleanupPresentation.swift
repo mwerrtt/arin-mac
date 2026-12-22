@@ -10,6 +10,8 @@ extension CleanupSkipReason {
         case .identityChanged: "Yerinde başka bir öğe var"
         case .typeChanged: "Dosya türü değişti"
         case .modified: "Taramadan sonra değişti"
+        case .volumeIdentityUnavailable: "Disk kimliği doğrulanamadı"
+        case .volumeIdentityChanged: "Taramadan sonra disk değişti"
         case .nowExcluded: "Koruma listesinde"
         case .nowProtected: "Koruma kuralı uygulanıyor"
         case .unsupportedLocation: "Konum desteklenmiyor"
