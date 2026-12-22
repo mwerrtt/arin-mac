@@ -4,8 +4,8 @@ import Foundation
 /// Checks a scanned item against the disk and the current rules, right before it
 /// is planned or acted on. Reads metadata only and changes nothing.
 ///
-/// Order: identity, then rules, then content, then permissions. The first
-/// failing check gives the reason.
+/// Order: disk, identity, rules, content, permissions, then the disk once more. The
+/// first failing check gives the reason.
 struct CleanupValidator: Sendable {
     enum Check: Equatable {
         case passed(CleanupFingerprint)
@@ -17,6 +17,7 @@ struct CleanupValidator: Sendable {
         }
     }
 
+    var volumes: any VolumeIdentifying = SystemVolumeIdentity()
     let rules: ScanRules
     private let roots: [String]
 
@@ -46,6 +47,7 @@ struct CleanupValidator: Sendable {
         case .failure(.failed): return .skipped(.readFailed)
         }
         if entry.isSymbolicLink { return .skipped(.typeChanged) }
+        if let problem = volumeProblem(item, at: url) { return .skipped(problem) }
         // Volume and file number: a moved-in replacement has a different one.
         guard entry.id == item.id else { return .skipped(.identityChanged) }
         guard entry.isDirectory || entry.isRegularFile else { return .skipped(.typeChanged) }
@@ -82,7 +84,16 @@ struct CleanupValidator: Sendable {
         if let expected, expected != content.fingerprint { return .skipped(.modified) }
 
         if let problem = permissionProblem(entry) { return .skipped(problem) }
+        // Measuring a large folder takes a while: the disk may have been swapped since.
+        if let problem = volumeProblem(item, at: url) { return .skipped(problem) }
         return .passed(content.fingerprint)
+    }
+
+    /// Asks the system every time; an earlier answer proves nothing about now.
+    private func volumeProblem(_ item: ScanItem, at url: URL) -> CleanupSkipReason? {
+        guard case let .identified(expected) = item.volume, FileIdentity.isUsable(expected),
+              case let .identified(current) = ScanVolume(volumes.volumeID(of: url)) else { return .volumeIdentityUnavailable }
+        return FileIdentity.isSame(current, expected) ? nil : .volumeIdentityChanged
     }
 
     private func isTopLevel(_ url: URL) -> Bool {

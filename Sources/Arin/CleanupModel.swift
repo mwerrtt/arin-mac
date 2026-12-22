@@ -24,6 +24,12 @@ enum CleanupSkipReason: String, CaseIterable, Hashable, Sendable {
     /// Size or modification date differs from the scan.
     case modified
 
+    // Disk, checked again before planning and right before the move
+    /// Its disk has no readable UUID, or shares it with another connected disk.
+    case volumeIdentityUnavailable
+    /// It is on another disk than during the scan.
+    case volumeIdentityChanged
+
     // Rules, checked again with the current settings
     /// The user added it, or a folder above it, to the protection list.
     case nowExcluded

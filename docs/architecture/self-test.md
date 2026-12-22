@@ -25,6 +25,7 @@ Uygulamanın Çöp Sepeti'ne gerçekten erişip erişemediğini bu denetimler **
 | Temizlik | `planHonoursNewProtection` | Taramadan sonra korumaya alınan öğe atlanır |
 | Temizlik | `planRefusesPartialScan` | Yarım kalan taramadan plan yapılmaz |
 | Temizlik | `runSkipsLateChanges` | Plandan sonraki değişiklik, boyut ve tarih aynı olsa da fark edilir |
+| Temizlik | `cleanupSkipsUnverifiedDisk` | Diski doğrulanamayan veya değişen öğe seçilemez, planda ve son denetimde atlanır; diğerleri sürer |
 | Geçmiş | `historySurvivesRelaunch` | Kayıtlar yeniden açılışta aynen okunur |
 | Geçmiş | `historyMarksInterruptedRun` | Yarıda kesilen temizlik "bilinmiyor" olarak işaretlenir |
 | Geçmiş | `historySetsDamagedFileAside` | Bozuk dosya silinmez, kenara alınır |
@@ -65,6 +66,5 @@ Komut satırından, imzalı uygulamada:
 
 ## Sonraki PR'lar
 
-- PR #19 birleşince: kimliği doğrulanamayan diskteki öğenin atlanması.
-- PR #8 birleşince: sahte Çöp Sepeti klasörüyle taşıma, geri alma ve çakışma.
+- PR #8 birleşince: sahte Çöp Sepeti klasörüyle taşıma, geri alma, isim çakışması, iptal ve disk bağlantısının kesilmesi.
 - Gerçek disk haritası motoru gelince: uydurma klasör ağacıyla ölçüm.

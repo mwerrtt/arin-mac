@@ -3,8 +3,15 @@ import Foundation
 /// The checks themselves. Each one builds its own files, runs the real service on
 /// them and throws when the answer is not the expected one.
 struct SelfTestChecks: Sendable {
-    /// Makes a scanner. The argument is called after each folder is listed.
-    typealias Scanner = @Sendable ((@Sendable (URL) -> Void)?) -> any ScanEngine
+    /// Makes a scanner that asks `volumes` for disks. The second argument is called
+    /// after each folder is listed.
+    typealias Scanner = @Sendable (_ volumes: any VolumeIdentifying, _ didList: (@Sendable (URL) -> Void)?) -> any ScanEngine
+
+    /// Stands in for a disk that cannot be identified or was swapped.
+    private struct Disks: VolumeIdentifying {
+        let answer: @Sendable (URL) -> String?
+        func volumeID(of url: URL) -> String? { answer(url) }
+    }
 
     let files: SelfTestWorkspace
     let scanner: Scanner
@@ -22,6 +29,7 @@ struct SelfTestChecks: Sendable {
         case .planHonoursNewProtection: try await planHonoursNewProtection()
         case .planRefusesPartialScan: try await planRefusesPartialScan()
         case .runSkipsLateChanges: try await runSkipsLateChanges()
+        case .cleanupSkipsUnverifiedDisk: try await cleanupSkipsUnverifiedDisk()
         case .historySurvivesRelaunch: try await historySurvivesRelaunch()
         case .historyMarksInterruptedRun: try await historyMarksInterruptedRun()
         case .historySetsDamagedFileAside: try await historySetsDamagedFileAside()
@@ -42,15 +50,17 @@ struct SelfTestChecks: Sendable {
                     largeFileThreshold: Self.threshold, discoverProjects: true)
     }
 
-    private func scan(_ request: ScanRequest) async throws -> ScanReport {
-        let report = await scanner(nil).start(request).report
+    private func scan(_ request: ScanRequest,
+                      volumes: any VolumeIdentifying = SystemVolumeIdentity()) async throws -> ScanReport {
+        let report = await scanner(volumes, nil).start(request).report
         try expect(report.completion == .completed, "the scan completes")
         return report
     }
 
-    private func plan(_ report: ScanReport, _ request: ScanRequest) async throws -> CleanupPlan {
+    private func plan(_ report: ScanReport, _ request: ScanRequest,
+                      volumes: any VolumeIdentifying = SystemVolumeIdentity()) async throws -> CleanupPlan {
         let selection = Set(ScanReport.countable(report.items).map(\.id))
-        return try await CleanupPlanner(request: request).plan(report, selection: selection)
+        return try await CleanupPlanner(request: request, volumes: volumes).plan(report, selection: selection)
     }
 
     private func names(_ items: [ScanItem]) -> Set<String> { Set(items.map(\.location.lastPathComponent)) }
@@ -118,7 +128,7 @@ struct SelfTestChecks: Sendable {
         try files.write("tree/Downloads/Tool.dmg", 2_500)
         // Holds the scan at its first folder until it is cancelled, then stays open.
         let gate = DispatchSemaphore(value: 0)
-        let session = scanner { _ in
+        let session = scanner(SystemVolumeIdentity()) { _ in
             _ = gate.wait(timeout: .now() + 5)
             gate.signal()
         }.start(try request())
@@ -191,6 +201,39 @@ struct SelfTestChecks: Sendable {
         try expect(reasons(result.skipped) == ["Late.dmg": .modified],
                    "a change after planning is noticed, even with the old size and date")
         try expect(result.outcomes.filter { $0.status == .wouldMoveToTrash }.count == 1, "the other item continues")
+    }
+
+    /// Only the answers about the disk are made up; the files stay as they are.
+    private func cleanupSkipsUnverifiedDisk() async throws {
+        try writeInstallers("Known.dmg", "Unread.dmg", "Blank.dmg", "Other.dmg")
+        let request = try request()
+        let unknown = try await scan(request, volumes: Disks { _ in nil })
+        try expect(unknown.items.count == 4, "items on an unidentified disk are still listed")
+        try expect(ScanReport.countable(unknown.items).isEmpty && unknown.total == .zero,
+                   "items on an unidentified disk are not selectable")
+
+        let report = try await scan(request)
+        let changed = Disks { url in
+            switch url.lastPathComponent {
+            case "Unread.dmg": nil
+            case "Blank.dmg": " "
+            case "Other.dmg": "another-disk"
+            default: SystemVolumeIdentity().volumeID(of: url)
+            }
+        }
+        let expected: [String: CleanupSkipReason] = ["Unread.dmg": .volumeIdentityUnavailable,
+                                                     "Blank.dmg": .volumeIdentityUnavailable,
+                                                     "Other.dmg": .volumeIdentityChanged]
+        let partial = try await plan(report, request, volumes: changed)
+        try expect(reasons(partial.skipped) == expected && names(partial.entries.map(\.item)) == ["Known.dmg"],
+                   "planning skips only the items whose disk is uncertain")
+
+        let full = try await plan(report, request)
+        try expect(full.entries.count == 4, "items on a known disk are planned")
+        let result = await CleanupRunner(request: request, volumes: changed).run(full, mode: .dryRun)
+        try expect(reasons(result.skipped) == expected, "the last check skips an item whose disk became uncertain")
+        try expect(names(result.outcomes.filter { $0.status == .wouldMoveToTrash }.map(\.item)) == ["Known.dmg"],
+                   "the other item continues")
     }
 
     // MARK: History. A store of its own: the user's history is never opened.

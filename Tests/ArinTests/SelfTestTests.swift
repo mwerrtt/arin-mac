@@ -86,7 +86,9 @@ final class SelfTestTests: XCTestCase {
     // MARK: A faulty app
 
     private func failed(_ change: @escaping @Sendable (ScanReport) -> ScanReport) async throws -> Set<SelfTestID> {
-        let engine = LocalSelfTestEngine(base: base, scanner: { FaultyScanner(real: FileScanEngine(didList: $0), change: change) })
+        let engine = LocalSelfTestEngine(base: base, scanner: {
+            FaultyScanner(real: FileScanEngine(didList: $1, volumes: $0), change: change)
+        })
         let report = await engine.start().report
         XCTAssertFalse(report.allPassed)
         XCTAssertTrue(report.cleanedUp)
@@ -106,7 +108,7 @@ final class SelfTestTests: XCTestCase {
     func testScannerThatFindsNothingIsNoticed() async throws {
         let found = try await failed { Self.report($0, []) }
         XCTAssertTrue(found.isSuperset(of: [.scanFindsCandidates, .scanProtectsItems, .dryRunChangesNothing,
-                                            .planSkipsChangedItems, .runSkipsLateChanges]))
+                                            .planSkipsChangedItems, .runSkipsLateChanges, .cleanupSkipsUnverifiedDisk]))
         XCTAssertTrue(found.isDisjoint(with: SelfTestID.allCases.filter { $0.area == .history || $0.area == .diskMap }))
     }
 
@@ -119,6 +121,17 @@ final class SelfTestTests: XCTestCase {
             })
         }
         XCTAssertTrue(found.isSuperset(of: [.scanFindsCandidates, .scanProtectsItems]))
+    }
+
+    func testScannerThatInventsADiskIsNoticed() async throws {
+        let found = try await failed { report in
+            Self.report(report, report.items.map { item in
+                var item = item
+                if item.volume == .unavailable { item.volume = .identified("invented") }
+                return item
+            })
+        }
+        XCTAssertEqual(found, [.cleanupSkipsUnverifiedDisk])
     }
 
     func testScannerThatTouchesFilesIsNoticed() async throws {

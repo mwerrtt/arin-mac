@@ -22,6 +22,7 @@ enum SelfTestID: String, CaseIterable, Hashable, Sendable {
     case planHonoursNewProtection
     case planRefusesPartialScan
     case runSkipsLateChanges
+    case cleanupSkipsUnverifiedDisk
     // History
     case historySurvivesRelaunch
     case historyMarksInterruptedRun
@@ -35,7 +36,7 @@ enum SelfTestID: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .scanFindsCandidates, .scanProtectsItems, .scanIgnoresLinks, .scanStopsOnCancel: .scan
         case .dryRunChangesNothing, .planSkipsChangedItems, .planHonoursNewProtection, .planRefusesPartialScan,
-             .runSkipsLateChanges: .cleanup
+             .runSkipsLateChanges, .cleanupSkipsUnverifiedDisk: .cleanup
         case .historySurvivesRelaunch, .historyMarksInterruptedRun, .historySetsDamagedFileAside,
              .historyHoldsNoNames: .history
         case .mapFillsCapacity, .mapHidesProtectedContents: .diskMap

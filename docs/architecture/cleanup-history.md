@@ -43,7 +43,7 @@ Geçmiş iki ayrı depodan oluşur. Ayrımın amacı, özetlerin hiçbir zaman y
 | `VolumeSample` | `takenAt`, `available`, `availableForImportantUsage`, `capacity` |
 
 - **Kalıcı birim kimliği:** `volumeID` olarak `volumeUUIDStringKey` kullanılır. `ScanItem.ID` içindeki aygıt numarası (`st_dev`) yeniden başlatmada değişebilir, bu yüzden kalıcı kayıtlarda kullanılmaz.
-- **`restoreState`:** `inTrash`, `restored`, `restoredAsCopy`, `notInTrash`, `unknown`. Ekranda gösterilecek durumun kaynağıdır.
+- **`restoreState`:** `inTrash`, `restored`, `restoredAsCopy`, `notInTrash`, `accessDenied`, `volumeOffline`, `expiredUnverified`. Ekranda gösterilecek durumun kaynağıdır.
 
 ### 3.2 Geri alma deposu (korumalı)
 
@@ -64,7 +64,7 @@ Geçmiş iki ayrı depodan oluşur. Ayrımın amacı, özetlerin hiçbir zaman y
 | **Yazma** | Geçici dosyaya yazılır ve `rename` ile atomik olarak değiştirilir. Yazma tek bir `HistoryStore` aktörü üzerinden sıralanır. |
 | **Bozulma** | Çözümlenemeyen dosya `*.corrupt-<kimlik>` adıyla kenara alınır, boş depoyla devam edilir ve arayüze "geçmiş okunamadı" bildirilir. Sessizce silinmez. Dosyaya erişilemiyorsa ya da dosya daha yeni bir Arın sürümünden kalmışsa yerinde bırakılır ve üzerine yazılmaz. |
 | **Sürüm geçişi** | `schemaVersion` artınca açılışta adım adım geçiş yapılır. Geçişten önce yedek alınır. |
-| **Saklama süresi** | Özetler ve ölçümler varsayılan 90 gün. Kapanmış biletler (`restored`, `notInTrash`) 30 gün sonra silinir. İki süre de ayarlardan değiştirilebilir. `inTrash` biletler öğe Çöp Sepeti'nde kaldıkça tutulur; böyle bir bileti olan oturumun özeti de 90 gün dolsa bile silinmez, yoksa geri alma ekrandan ulaşılamaz olurdu. |
+| **Saklama süresi** | Özetler ve ölçümler varsayılan 90 gün. Kapanmış biletler (`restored`, `restoredAsCopy`, `notInTrash`, `expiredUnverified`) 30 gün sonra silinir. İki süre de ayarlardan değiştirilebilir. `inTrash` biletler öğe Çöp Sepeti'nde kaldıkça tutulur; böyle bir bileti olan oturumun özeti de 90 gün dolsa bile silinmez, yoksa geri alma ekrandan ulaşılamaz olurdu. |
 
 SwiftData ve Core Data değerlendirildi. Veri hacmi küçük ve şema basit; JSON ile hem test hem şema geçişi daha kolay. Hacim büyürse SQLite'a geçiş `HistoryStore` arayüzü değişmeden yapılabilir.
 
@@ -85,9 +85,10 @@ oturum biter            ──────────▶  HistoryRun(state, fre
 
 - **Kaydedici:** `HistoryRecorder`, `CleanupSession`'ın olaylarını dinler. Oturum kodu geçmişten habersiz kalır, testlerde kaydedici çıkarılabilir.
 - **Engelleme:** `pending` bilet diske yazılmadan taşıma başlamaz. Bunun için `CleanupSession`'a öğe başına `willMove` adında küçük bir asenkron kanca eklenir. Bu, PR #8'deki tek API eklemesi olur.
+- **Disk kimliği:** Geri alma kaydı öğeyi disk UUID'siyle bulur, bu yüzden diski doğrulanamayan öğe taşınmaz. Ayrıntılar: [restore-records.md](restore-records.md), bölüm 4.5.
 - **Açılışta uzlaştırma:** Uygulama açılırken `pending` kalan biletler ve `running` kalan oturumlar denetlenir:
   - Öğe özgün yerindeyse (aynı inode) bilet silinir; durum `notMoved` olur.
-  - Öğe yerinde yoksa Çöp Sepeti'nde aynı inode aranır. Bulunursa bilet `inTrash` olarak tamamlanır, bulunamazsa `unknown` olur ve geri alma önerilmez.
+  - Öğe yerinde yoksa Çöp Sepeti'nde aynı inode aranır. Bulunursa bilet `inTrash` olarak tamamlanır. Çöp Sepeti'nin tamamı arandı ve bulunamadıysa `notInTrash`, erişim yoksa `accessDenied`, disk bağlı değilse `volumeOffline` olur. Ayrıntılar: [restore-records.md](restore-records.md).
   - Oturum `interrupted` olarak kapatılır.
 
 ## 6. Uygulama yeniden açıldıktan sonra geri alma
@@ -106,7 +107,7 @@ Sandbox'ta kalıcı erişim yalnız güvenlik kapsamlı yer imleriyle mümkün.
 
 Geçmiş ekranı açıldığında ve geri almadan hemen önce, her `inTrash` bilet şu sırayla denetlenir:
 
-1. Yer imi çözülebiliyor mu? Bayatsa yenilenir, çözülemiyorsa `unknown`.
+1. Yer imi çözülebiliyor mu? Bayatsa yenilenir; çözülemiyorsa `accessDenied`, disk bağlı değilse `volumeOffline`.
 2. Çöp Sepeti'ndeki konumda aynı `volumeID + inode` var mı? Yoksa `notInTrash`; Çöp Sepeti boşaltılmış demektir.
 3. Parmak izi aynı mı? Değilse geri alma yine mümkün, ama arayüz "Çöp Sepeti'ndeyken değişti" uyarısı gösterir.
 4. Özgün klasör var mı? Yoksa `originalFolderMissing`. Klasör yeniden oluşturulmaz.
