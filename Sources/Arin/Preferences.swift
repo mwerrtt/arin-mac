@@ -7,6 +7,8 @@ struct Preferences: View {
     @AppStorage("showBee") private var showBee = true
     @AppStorage("sound") private var sound = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("beeTalk") private var talk = BeeTalk.important
+    @AppStorage("didWelcome") private var didWelcome = false
     @State private var beePane = true
 
     private var explanation: String {
@@ -39,10 +41,10 @@ struct Preferences: View {
                     Text(beePane ? "Bız" : "Görünüm").font(.title.bold())
                     if beePane {
                         if showBee {
-                            Mascot(preview: true).frame(height: 150)
+                            Mascot(preview: true).frame(height: 110)
                         } else {
                             Text("Bız gizlendi").foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity).frame(height: 150)
+                                .frame(maxWidth: .infinity).frame(height: 110)
                         }
                         Text("Hareket düzeyi").font(.headline)
                         Picker("Hareket düzeyi", selection: $motion) {
@@ -50,9 +52,15 @@ struct Preferences: View {
                         }.labelsHidden().pickerStyle(.segmented)
                         Text(explanation).foregroundStyle(.secondary).frame(height: 34, alignment: .topLeading)
                         Divider()
+                        Picker("Konuşma sıklığı", selection: $talk) {
+                            ForEach(BeeTalk.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }.pickerStyle(.segmented).disabled(!showBee)
                         Toggle("Bız’ı göster", isOn: $showBee)
                         Toggle("Ses efektleri", isOn: $sound)
                     } else {
+                        Button(didWelcome ? "Sonraki açılışta tanıtımı göster" : "Tanıtım gösterilecek · Vazgeç") {
+                            didWelcome.toggle()
+                        }
                         Text("Tema").font(.headline)
                         Picker("Tema", selection: $appearance) {
                             ForEach(Appearance.allCases, id: \.self) { Text($0.title) }

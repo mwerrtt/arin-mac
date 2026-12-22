@@ -6,6 +6,10 @@ struct Home: View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("mode") private var mode = Mode.standard
     @AppStorage("showBee") private var showBee = true
+    @AppStorage("didWelcome") private var didWelcome = false
+    @AppStorage("beeTalk") private var talk = BeeTalk.important
+    @State private var welcome = false
+    @State private var initialFolder: URL?
     @State private var volume: Volume?
     @State private var failed = false
     @StateObject private var scan = Inspection()
@@ -45,7 +49,7 @@ struct Home: View {
                         if showBee {
                             VStack(spacing: 20 * scale) {
                                 Mascot().frame(width: 368 * scale, height: 287 * scale)
-                                Text("Küçük bir arı, büyük bir temizlik.")
+                                Text(talk == .frequent ? "Disk haritasında ⌘F ile ara." : "Küçük bir arı, büyük bir temizlik.")
                                     .font(.system(size: 19 * scale, weight: .medium))
                                     .foregroundStyle(.secondary)
                             }
@@ -60,8 +64,19 @@ struct Home: View {
         .ignoresSafeArea(.container, edges: .top)
         .background(scheme == .dark ? Color(white: 0.105) : Color(red: 0.99, green: 0.98, blue: 0.965))
         .frame(minWidth: 790, minHeight: 520)
-        .sheet(isPresented: $setup) {
-            InspectionSetup(expert: mode == .expert) { request, sample in
+        .onAppear {
+            welcome = !didWelcome && !ScanProbe.isRequested && !MapProbe.isRequested
+        }
+        .sheet(isPresented: $welcome) {
+            BeeWelcome { url in
+                initialFolder = url
+                didWelcome = true
+                welcome = false
+            }
+        }
+        .sheet(isPresented: $setup, onDismiss: { initialFolder = nil }) {
+            InspectionSetup(roots: initialFolder.map { [$0] } ?? [], expert: mode == .expert) { request, sample in
+                initialFolder = nil
                 setup = false
                 scan.start(request, sample: sample)
             }
@@ -141,6 +156,9 @@ struct Home: View {
             .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
             .help("İncelenecek klasörleri seç veya örnek verilerle dene.")
             .padding(.top, 38 * scale)
+            if initialFolder != nil {
+                Text("Seçtiğin klasör tarama ekranında hazır.").font(.caption).padding(.top, 6)
+            }
             if mode == .expert {
                 Button { design = .expert } label: {
                     Label("Geliştirici dosyaları", systemImage: "chevron.left.forwardslash.chevron.right")
