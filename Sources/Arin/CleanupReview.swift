@@ -111,7 +111,13 @@ struct CleanupReview: View {
         HStack {
             Text(text).font(.system(size: 28, weight: .bold))
             Spacer()
-            if showBee { Mascot().frame(width: 96, height: 65) }
+            if showBee {
+                if flow.stage == .summary && scan.sample && !flow.stopped {
+                    BeeSprite(pose: .joy, playing: true).frame(width: 108, height: 96)
+                } else {
+                    Mascot().frame(width: 96, height: 65)
+                }
+            }
         }
     }
     private var plan: some View {
