@@ -34,11 +34,18 @@ final class MapProbeTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url(path).path(percentEncoded: false))
     }
 
-    private func output(_ selected: [URL], timeLimit: Duration = .seconds(60)) -> [String] {
+    private func run(_ choice: MapProbe.Choice, timeLimit: Duration = .seconds(60),
+                     blockDownloads: @escaping () -> Int32 = MapProbe.Prober.blockCloudDownloads)
+        -> (succeeded: Bool, lines: [String]) {
         var lines: [String] = []
-        MapProbe.Prober(home: home.path(percentEncoded: false).trimmingSuffix("/"), timeLimit: timeLimit) { lines.append($0) }
-            .run(selected.map { $0.path(percentEncoded: false) })
-        return lines
+        let prober = MapProbe.Prober(home: home.path(percentEncoded: false).trimmingSuffix("/"), timeLimit: timeLimit,
+                                     blockDownloads: blockDownloads) { lines.append($0) }
+        let succeeded = prober.run(choice)
+        return (succeeded, lines)
+    }
+
+    private func output(_ selected: [URL], timeLimit: Duration = .seconds(60)) -> [String] {
+        run(.folders(selected.map { $0.path(percentEncoded: false) }), timeLimit: timeLimit).lines
     }
 
     func testReportsAccessAndSizes() throws {
@@ -81,9 +88,37 @@ final class MapProbeTests: XCTestCase {
         XCTAssertEqual(try state(), before)
     }
 
-    func testTimeLimitAndEmptySelection() {
+    func testTimeLimit() {
         XCTAssertTrue(output([home], timeLimit: .zero).contains { $0.contains("time limit reached") })
-        XCTAssertTrue(output([]).contains("no folder selected"))
+    }
+
+    func testCancelledPickerChecksNothing() {
+        var asked = false
+        let result = run(.cancelled) { asked = true; return 0 }
+        XCTAssertTrue(result.succeeded)
+        XCTAssertEqual(result.lines, ["map-probe: cancelled, nothing was checked"])
+        XCTAssertFalse(asked)
+    }
+
+    func testNoSelectionChecksOnlyStandardPlaces() {
+        let result = run(.noSelection)
+        XCTAssertTrue(result.succeeded)
+        XCTAssertTrue(result.lines.contains("  ~/Documents: ok, 2 entries"))
+        XCTAssertFalse(result.lines.contains { $0.hasPrefix("*") || $0.hasPrefix("selection") })
+    }
+
+    func testNothingIsReadWhenDownloadsCannotBeBlocked() {
+        for choice in [MapProbe.Choice.noSelection, .folders([home.path(percentEncoded: false)])] {
+            let result = run(choice) { EINVAL }
+            XCTAssertFalse(result.succeeded)
+            XCTAssertEqual(result.lines, ["map-probe: stopped, iCloud downloads could not be blocked (EINVAL), nothing was checked"])
+        }
+    }
+
+    func testDownloadBlockIsActive() {
+        XCTAssertEqual(MapProbe.Prober.blockCloudDownloads(), 0)
+        XCTAssertEqual(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS),
+                       IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
     }
 }
 

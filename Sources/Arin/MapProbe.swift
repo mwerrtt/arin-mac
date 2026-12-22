@@ -6,13 +6,37 @@ import AppKit
 ///
 ///     open -n -W --stdout /tmp/map-probe.txt "dist/Arın.app" --args --map-probe
 ///
+/// Cancelling the folder picker ends the check at once. To see what is readable
+/// without any selection, ask for it with `--map-probe --no-selection`.
+///
 /// Read-only: lists folders and reads metadata, never opens a file, and does not
 /// make iCloud download anything. The output holds only the fixed labels below,
 /// counts, sizes and error codes, never a path, file name or user name.
 enum MapProbe {
     static var isRequested: Bool { CommandLine.arguments.contains("--map-probe") }
 
+    /// What the user asked for.
+    enum Choice: Equatable {
+        /// The picker was cancelled: check nothing.
+        case cancelled
+        /// Asked for with `--no-selection`: only the standard places.
+        case noSelection
+        case folders([String])
+    }
+
     @MainActor static func run() {
+        let home = getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) } ?? NSHomeDirectory()
+        let choice = CommandLine.arguments.contains("--no-selection") ? Choice.noSelection : pick(startingAt: home)
+        Task {
+            let succeeded = await Task.detached(priority: .userInitiated) {
+                Prober(home: home, emit: emit).run(choice)
+            }.value
+            if !succeeded { exit(EXIT_FAILURE) }
+            NSApp.terminate(nil)
+        }
+    }
+
+    @MainActor private static func pick(startingAt home: String) -> Choice {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -22,15 +46,9 @@ enum MapProbe {
             "macOS bazı klasörler için ayrıca izin sorabilir."
         panel.prompt = "Ölç"
         // Opens in the home folder, so confirming without another choice picks it.
-        let home = getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) } ?? NSHomeDirectory()
         panel.directoryURL = URL(filePath: home, directoryHint: .isDirectory)
-        let selected = panel.runModal() == .OK ? panel.urls : []
-        Task {
-            await Task.detached(priority: .userInitiated) {
-                Prober(home: home, emit: emit).run(selected.map { $0.path(percentEncoded: false) })
-            }.value
-            NSApp.terminate(nil)
-        }
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return .cancelled }
+        return .folders(panel.urls.map { $0.path(percentEncoded: false) })
     }
 
     private static func emit(_ text: String) {
@@ -43,6 +61,8 @@ enum MapProbe {
         let home: String
         /// Stops measuring one selected folder after this time.
         var timeLimit: Duration = .seconds(120)
+        /// Returns 0, or the error code when downloads could not be blocked.
+        var blockDownloads: () -> Int32 = Prober.blockCloudDownloads
         let emit: (String) -> Void
 
         static let systemPlaces = [
@@ -64,25 +84,46 @@ enum MapProbe {
             case failed(Int32)
         }
 
-        func run(_ selected: [String]) {
-            // Second safeguard next to skipping cloud-only folders: the system refuses
-            // to download for this process instead of doing it.
-            let policy = setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS,
-                                        IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+        /// Returns false when the check could not be done safely.
+        func run(_ choice: Choice) -> Bool {
+            let selected: [String]
+            switch choice {
+            case .cancelled:
+                emit("map-probe: cancelled, nothing was checked")
+                return true
+            case .noSelection: selected = []
+            case let .folders(paths): selected = paths
+            }
+            // Next to skipping cloud-only folders. Without this block nothing is read.
+            let blocked = blockDownloads()
+            guard blocked == 0 else {
+                emit("map-probe: stopped, iCloud downloads could not be blocked (\(Self.code(blocked))), nothing was checked")
+                return false
+            }
             let version = ProcessInfo.processInfo.operatingSystemVersion
             emit("map-probe: macOS \(version.majorVersion).\(version.minorVersion), sandbox " +
                  (ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil ? "no" : "yes") +
-                 ", download block \(policy == 0 ? "on" : Self.code(errno))")
+                 ", download block on")
 
-            // Before anything is counted as selected: what needs no selection at all.
             emit("places, selected folders are marked with *")
             let roots = selected.map(Self.clean)
             for place in Self.systemPlaces { check(place, label: place, roots: roots) }
             for place in Self.homePlaces { check(home + place, label: "~" + place, roots: roots) }
 
-            if roots.isEmpty { emit("no folder selected") }
+            if roots.isEmpty { emit("no folder selected, as asked") }
             for (index, root) in roots.enumerated() { measure(root, title: "selection \(index + 1), \(kind(root))") }
             emit("map-probe: done")
+            return true
+        }
+
+        /// Makes the system refuse to download for this process, and reads the setting
+        /// back to be sure.
+        static func blockCloudDownloads() -> Int32 {
+            guard setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS,
+                                 IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0 else { return errno }
+            let setting = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS)
+            if setting < 0 { return errno }
+            return setting == IOPOL_MATERIALIZE_DATALESS_FILES_OFF ? 0 : ENOTSUP
         }
 
         // MARK: Places
@@ -205,6 +246,8 @@ enum MapProbe {
             case ENOENT: "ENOENT"
             case ENOTDIR: "ENOTDIR"
             case ELOOP: "ELOOP"          // a link
+            case EINVAL: "EINVAL"
+            case ENOTSUP: "ENOTSUP"
             case EDEADLK: "EDEADLK"      // would have downloaded
             default: "errno \(code)"
             }
