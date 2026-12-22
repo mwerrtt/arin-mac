@@ -65,7 +65,7 @@ final class SelfTestSession: Identifiable, Sendable {
 struct LocalSelfTestEngine: SelfTestEngine {
     var base = FileManager.default.temporaryDirectory
     /// Replaced in tests, to prove that a faulty scanner is noticed.
-    var scanner: SelfTestChecks.Scanner = { FileScanEngine(didList: $0) }
+    var scanner: SelfTestChecks.Scanner = { FileScanEngine(didList: $1, volumes: $0) }
 
     func start(_ checks: Set<SelfTestID>) -> SelfTestSession {
         let base = base, scanner = scanner
