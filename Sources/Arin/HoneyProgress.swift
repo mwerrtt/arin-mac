@@ -3,35 +3,36 @@ import SwiftUI
 struct HoneyProgress: View {
     let fraction: Double
     let paused: Bool
+    var shielding = false
+    let segments: [Color]
+    let weights: [Int64]
     @AppStorage("showBee") private var showBee = true
     @AppStorage("motion") private var motion = Motion.lively
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let value = min(1, max(0, fraction))
-        let animate = !reduced && motion != .off
+        let animate = !reduced && motion != .off && !ProcessInfo.processInfo.isLowPowerModeEnabled
         HStack(alignment: .bottom, spacing: 12) {
-            if showBee {
-                RoundedRectangle(cornerRadius: 9).fill(.thinMaterial)
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(.orange.gradient).frame(height: 34 * value)
-                    }.clipShape(RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(.secondary))
-                    .overlay(alignment: .top) {
-                        Capsule().fill(.brown.gradient).frame(width: 26, height: 7).offset(y: -4)
-                    }.frame(width: 34, height: 36)
-            }
             GeometryReader { bounds in
                 let width = bounds.size.width
+                let usable = max(0, width - 4 * CGFloat(max(0, segments.count - 1)))
+                let total = max(1, weights.reduce(0, +))
                 ZStack(alignment: .bottomLeading) {
-                    Capsule().fill(.quaternary).frame(height: 9)
-                    Capsule().fill(Color.accentColor.gradient).frame(width: width * value, height: 9)
+                    HStack(spacing: 4) {
+                        ForEach(segments.indices, id: \.self) { i in
+                            Capsule().fill(segments[i]).frame(width: usable * CGFloat(weights[i]) / CGFloat(total), height: 9)
+                        }
+                    }.accessibilityHidden(true)
                     if showBee {
                         let x = min(max(0, width - 110), max(0, width * value - 94))
-                        BeeSprite(pose: paused ? .wait : .sweep, playing: true)
+                        BeeSprite(pose: paused || shielding ? .wait : .sweep, playing: animate)
                             .frame(width: 110, height: 110)
                             .overlay(alignment: .bottomLeading) {
-                                if !paused && animate {
+                                if shielding {
+                                    Image(systemName: "checkmark.shield.fill").font(.title).foregroundStyle(.mint)
+                                        .offset(x: 73, y: -20)
+                                } else if !paused && animate {
                                     Image(systemName: "sparkles").foregroundStyle(.yellow)
                                         .offset(x: 7, y: -16)
                                     ForEach(0..<3) { i in

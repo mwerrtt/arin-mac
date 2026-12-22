@@ -25,6 +25,8 @@ struct Home: View {
                 header
                 if section == .map {
                     HoneycombPreview()
+                } else if section == .protection {
+                    SessionProtection(scan: scan)
                 } else if section == .history {
                     CleanupHistoryView()
                 } else if scan.session != nil {
@@ -179,7 +181,7 @@ struct Home: View {
     private func tab(_ name: String, _ icon: String, _ target: Design?) -> some View {
         let active = section == target
         return Button {
-            if target == .map || target == .history { section = target }
+            if target == .map || target == .history || target == .protection { section = target }
             else if let target { design = target }
             else if section != nil { section = nil; refresh() }
             else { scan.reset(); refresh() }
@@ -191,7 +193,7 @@ struct Home: View {
                 .foregroundStyle(active ? Color.accentColor : Color.primary.opacity(0.8))
                 .background(active ? Color.accentColor.opacity(0.15) : .clear, in: Capsule())
                 .contentShape(Capsule())
-        }.buttonStyle(.plain).disabled(scan.session != nil).help(target == .map ? "Disk haritası" : target == .history ? "Temizlik geçmişi" : target == nil ? "Ana ekrana dön" : "\(name) tasarımını önizle")
+        }.buttonStyle(.plain).disabled(scan.session != nil).help(target == .map ? "Disk haritası" : target == .history ? "Temizlik geçmişi" : target == nil ? "Ana ekrana dön" : "Koruma listesini aç")
     }
 }
 
