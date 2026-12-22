@@ -4,7 +4,7 @@ import AppKit
 // information only: no folder is opened, no permission is needed.
 
 struct MountedVolume: Hashable, Sendable {
-    /// Volume UUID. Nil when it could not be read; such a volume matches no ticket.
+    /// Volume UUID. Nil or blank when it could not be read; such a volume matches no ticket.
     let id: String?
     let name: String
     /// Without a trailing slash, except for "/" itself.
@@ -20,7 +20,7 @@ struct MountedVolume: Hashable, Sendable {
     /// have the same name and even the same mount path. Two disks with the same UUID,
     /// such as a block copy, cannot be told apart, so neither is used.
     static func holding(_ ticket: RestoreTicket, in volumes: [MountedVolume]) -> MountedVolume? {
-        let matches = joiningStartup(volumes).filter { $0.id == ticket.identity.volumeID }
+        let matches = joiningStartup(volumes).filter { ticket.identity.isOn(volume: $0.id) }
         return matches.count == 1 ? matches[0] : nil
     }
 
@@ -74,7 +74,7 @@ struct StartupVolume: Hashable, Sendable {
     static func verified(system: Facts, data: Facts) -> StartupVolume? {
         guard system.mountPoint == systemRoot, data.mountPoint == dataRoot,
               system.isRoot == true, data.isRoot == true,
-              let id = data.id, !id.isEmpty, system.id == id, data.ownID == id else { return nil }
+              let id = data.id, FileIdentity.isUsable(id), system.id == id, data.ownID == id else { return nil }
         return StartupVolume(id: id)
     }
 

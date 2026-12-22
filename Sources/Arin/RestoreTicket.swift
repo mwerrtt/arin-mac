@@ -11,6 +11,15 @@ struct FileIdentity: Codable, Hashable, Sendable {
     /// Volume UUID, not the device number, which can change with a restart.
     let volumeID: String
     let inode: UInt64
+
+    /// The only way volumes are compared. A missing identifier, on either side, matches
+    /// nothing: two blank ones would be equal without proving anything.
+    func isOn(volume id: String?) -> Bool {
+        guard let id, Self.isUsable(id) else { return false }
+        return id == volumeID
+    }
+
+    static func isUsable(_ volumeID: String) -> Bool { volumeID.contains { !$0.isWhitespace } }
 }
 
 struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
@@ -206,7 +215,7 @@ enum RestoreCheck {
                        startup: StartupVolume? = nil, unverifiedDays: Int? = RestoreRetention.unverifiedDays) -> Outcome {
         guard !ticket.state.isClosed else { return .keep(ticket) }
         var ticket = ticket
-        guard case let .looked(volumeID, original, trash) = evidence, volumeID == ticket.identity.volumeID else {
+        guard case let .looked(volumeID, original, trash) = evidence, ticket.identity.isOn(volume: volumeID) else {
             ticket.change(to: .volumeOffline, at: date)
             return .keep(ticket)
         }
@@ -245,7 +254,7 @@ enum RestoreCheck {
         case .volumeOffline: return .waitingForVolume
         case .accessDenied, .inTrash: break
         }
-        guard case let .looked(volumeID, original, trash) = evidence, volumeID == ticket.identity.volumeID else {
+        guard case let .looked(volumeID, original, trash) = evidence, ticket.identity.isOn(volume: volumeID) else {
             return .waitingForVolume
         }
         guard ticket.state == .inTrash, case let .found(_, fingerprint) = trash else { return .finder }
@@ -281,7 +290,8 @@ enum RestoreRetention {
     static let agreedUnverifiedDays = 90
 
     static func isExpired(_ ticket: RestoreTicket, days: Int?, startup: StartupVolume?, now: Date) -> Bool {
-        guard let days, let startup, startup.id == ticket.identity.volumeID, ticket.state == .accessDenied, let since = ticket.accessDeniedSince else { return false }
+        guard let days, let startup, ticket.identity.isOn(volume: startup.id),
+              ticket.state == .accessDenied, let since = ticket.accessDeniedSince else { return false }
         return now.timeIntervalSince(since) >= Double(max(1, days)) * 86_400
     }
 

@@ -8,13 +8,13 @@ final class RestoreTicketTests: XCTestCase {
     private let day: TimeInterval = 86_400
     private var later: Date { start + 60 }
 
-    private func pending(run: UUID = UUID()) -> RestoreTicket {
-        RestoreTicket(runID: run, itemID: UUID(), kind: .file, identity: FileIdentity(volumeID: "V", inode: 42),
+    private func pending(run: UUID = UUID(), volume: String = "V") -> RestoreTicket {
+        RestoreTicket(runID: run, itemID: UUID(), kind: .file, identity: FileIdentity(volumeID: volume, inode: 42),
                       original: "/Users/ornek/Downloads/Gizli.dmg", at: start)
     }
 
-    private func inTrash(run: UUID = UUID(), fingerprint: String? = "f1") -> RestoreTicket {
-        var ticket = pending(run: run)
+    private func inTrash(run: UUID = UUID(), fingerprint: String? = "f1", volume: String = "V") -> RestoreTicket {
+        var ticket = pending(run: run, volume: volume)
         ticket.found(in: .init(path: "/Users/ornek/.Trash/Gizli.dmg", movedAt: start, fingerprint: fingerprint), at: start)
         return ticket
     }
@@ -286,6 +286,36 @@ final class RestoreTicketTests: XCTestCase {
                 XCTAssertEqual(RestoreCheck.offer(for: checked, with: wrong), .waitingForVolume)
             }
             XCTAssertEqual(RestoreCheck.offer(for: inTrash(), with: wrong), .waitingForVolume)
+        }
+    }
+
+    /// Two missing identifiers are equal as text, but prove nothing.
+    func testBlankVolumeIdentifierNeverMatches() throws {                   // G42
+        for blank in ["", " ", "\t\n"] {
+            let volume = MountedVolume(id: blank, name: "Arşiv", root: "/Volumes/Arşiv")
+            let looks = [look(original: .free, trash: found(), volume: blank), look(original: .otherItem, trash: found(), volume: blank),
+                         look(original: .sameItem, trash: .absent, volume: blank), look(original: .free, trash: .absent, volume: blank),
+                         look(original: .free, trash: .accessDenied, volume: blank), look(original: .free, trash: found()),
+                         .volumeOffline]
+            for ticket in [pending(volume: blank), inTrash(volume: blank)] {
+                XCTAssertNil(MountedVolume.holding(ticket, in: [volume]))
+                for look in looks {
+                    XCTAssertEqual(RestoreCheck.offer(for: inTrash(volume: blank), with: look), .waitingForVolume)
+                    let checked = try check(ticket, on: [(0, look), (90, look), (1000, look)], limit: 90, startup: Self.startup(blank))
+                    XCTAssertEqual(checked.state, .volumeOffline)
+                    XCTAssertNil(checked.accessDeniedSince)
+                    XCTAssertNil(checked.closedAt)
+                    XCTAssertEqual(RestoreCheck.offer(for: checked, with: look), .waitingForVolume)
+                }
+            }
+            // A blank look must not touch a ticket with a proper identifier either.
+            XCTAssertNil(MountedVolume.holding(inTrash(), in: [volume]))
+            XCTAssertEqual(try check(inTrash(), on: [(0, look(original: .free, trash: found(), volume: blank))], limit: 90).state, .volumeOffline)
+
+            var refused = inTrash(volume: blank)
+            refused.change(to: .accessDenied, at: start)
+            XCTAssertFalse(RestoreRetention.isExpired(refused, days: 90, startup: Self.startup(blank), now: start + 1000 * day))
+            XCTAssertEqual(RestoreCheck.offer(for: refused, with: looks[4]), .waitingForVolume)
         }
     }
 

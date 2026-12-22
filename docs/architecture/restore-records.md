@@ -85,6 +85,7 @@ accessDenied ──▶ expiredUnverified   (kapalı; yalnız 4.2'deki süre etki
 | G39 | Başlangıç diski doğrulanamadı | Hiçbir kayıt süre aşımına uğramaz | M, D |
 | G40 | Harici diskte öğe geri alınmış veya Çöp Sepeti'nde değil | Kayıt her zamanki gibi kapanır, 30 gün sonra silinir | M, D |
 | G41 | Uygulama açıkken disk bağlandı veya ayrıldı | Olay gelir, bir kez yeniden denetlenir; dinleme görevle birlikte biter | M, D |
+| G42 | Kayıtta, diskte veya denetimde disk kimliği boş ya da yalnız boşluk | Hiçbir diskle eşleşmez: `volumeOffline`, "Disk bağlantısı bekleniyor"; geri alma, silinme ve süre aşımı yok | M, D |
 
 D senaryolarında gerçek Çöp Sepeti ve Keychain kullanılmaz.
 
@@ -108,7 +109,7 @@ D senaryolarında gerçek Çöp Sepeti ve Keychain kullanılmaz.
 
 - **Ayrı durum:** Disk bağlı değilse `volumeOffline`, bağlı ama okunamıyorsa `accessDenied`. Arşiv diskleri aylarca takılmayabilir; `volumeOffline` kayıtlar kendiliğinden hiç kapanmaz.
 - **Süre:** Disk bağlı değilken 4.2'deki süre başlamaz. Başlamışsa bağlantı kesilince silinir; disk dönüp erişim yine reddedilirse sıfırdan başlar.
-- **Doğrulama:** Disk yalnız UUID ile tanınır (`MountedVolume.holding`). Aynı adlı başka disk, UUID'si okunamayan disk ve aynı UUID'yi taşıyan iki disk kabul edilmez. Yanlış diske bakılmış olsa bile kayıt değişmez, `volumeOffline` sayılır.
+- **Doğrulama:** Disk yalnız UUID ile tanınır (`MountedVolume.holding`). Aynı adlı başka disk, UUID'si okunamayan ya da boş olan disk ve aynı UUID'yi taşıyan iki disk kabul edilmez. Yanlış diske bakılmış olsa bile kayıt değişmez, `volumeOffline` sayılır.
 - **Arayüz:** `RestoreOffer.waitingForVolume`, yani "Disk bağlantısı bekleniyor". Geri alma da Finder yönlendirmesi de sunulmaz.
 - **Elle silme:** "Geçmişi sil" bu kayıtları da siler (G22).
 - **Yollar:** Disk başka bir noktaya bağlanabilir (`/Volumes/Arşiv 1`), eski yolunda başka bir disk olabilir. Depo, kayıttaki yolu tek başına kullanmaz; yer imini çözer ve ulaştığı klasörün UUID'sini doğrular (G37).

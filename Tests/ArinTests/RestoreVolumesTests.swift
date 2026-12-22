@@ -22,6 +22,7 @@ final class RestoreVolumesTests: XCTestCase {
             ("sistem kimliği yok", { system, _ in system.id = nil }),
             ("veri kimliği yok", { _, data in data.id = nil }),
             ("ikisi de boş", { $0.id = ""; $1.id = ""; $1.ownID = "" }),
+            ("ikisi de boşluk", { $0.id = " "; $1.id = " "; $1.ownID = " " }),
             ("ayrı diskler", { system, _ in system.id = "S" }),
             ("kök değil", { system, _ in system.isRoot = false }),
             ("veri birimi başka diskin", { _, data in data.isRoot = false }),
