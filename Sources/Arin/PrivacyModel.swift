@@ -49,38 +49,17 @@ struct PrivacyExample {
 struct PrivacyOverview {
     var status: HistoryStoreStatus?
     var summaries = 0
-    var volumes: [MountedVolume] = []
-    var waiting: [String: Int] = [:]
+    var accesses: [StoredFolderAccess] = []
     var openTickets = 0
     var closedTickets = 0
 
-    static func read(store: HistoryStore = .shared) async -> Self {
-        let status = await store.status()
-        let runs = await store.runs()
-        let tickets = await store.restoreTickets()
-        let open = tickets.filter { !$0.state.isClosed }
-        let disks = MountedVolume.connected()
-        return Self(status: status, summaries: runs.count, volumes: disks,
-                    waiting: Dictionary(grouping: open, by: { $0.identity.volumeID }).mapValues(\.count),
-                    openTickets: open.count, closedTickets: tickets.count - open.count)
-    }
-
-    func pending(on disk: MountedVolume) -> Int? {
-        guard let id = disk.id, MountedVolume.only(id, in: volumes) != nil else { return nil }
-        return waiting[id, default: 0]
-    }
-
-    var disconnected: Int {
-        waiting.reduce(0) { sum, pair in
-            sum + (MountedVolume.only(pair.key, in: volumes) == nil ? pair.value : 0)
-        }
-    }
-
     // No user-provided strings, filenames, disk labels, identifiers or timestamps.
-    func diagnostic(events: Int) -> String {
-        ["Arın · Gizlilik", "Depo · " + (status?.state.rawValue ?? "unknown"),
+    func diagnostic(events: Int, overview: RestoreOverview? = nil) -> String {
+        let unknown = overview?.disks.filter { $0.connection != .connected }
+        let count = overview?.isComplete == true ? String(unknown?.compactMap(\.waiting).reduce(0, +) ?? 0) : "?"
+        return ["Arın · Gizlilik", "Depo · " + (status?.state.rawValue ?? "unknown"),
          "Özet · \(summaries)", "Okunabilen açık kayıt · \(openTickets)",
-         "Kapalı kayıt · \(closedTickets)", "Doğrulanamayan disklerdeki kayıt · \(disconnected)",
+         "Kapalı kayıt · \(closedTickets)", "Doğrulanamayan disklerdeki kayıt · \(count)",
          "Oturum olayları · \(events)", "Hasarlı kayıt · \(status?.damagedTickets ?? 0)"].joined(separator: "\n")
     }
 }
@@ -121,4 +100,13 @@ struct AccessEntry: Identifiable {
     let id = UUID()
     let date = Date()
     let event: AccessEvent
+}
+
+extension HistoryStore {
+    func privacySnapshot() -> PrivacyOverview {
+        let tickets = restoreTickets()
+        let closed = tickets.filter { $0.state.isClosed }.count
+        return PrivacyOverview(status: status(), summaries: runs().count, accesses: storedFolderAccesses(),
+                               openTickets: tickets.count - closed, closedTickets: closed)
+    }
 }
