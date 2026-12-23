@@ -61,6 +61,22 @@ enum ExclusiveMove {
         }
     }
 
+    /// Renames into exactly this folder, whatever its path leads to by now: the folder is
+    /// opened, compared and used without going through its path again.
+    /// - Returns: `ESTALE` when another folder is there; nothing was moved.
+    static func move(_ source: URL, into folder: FolderPlace, as name: String) -> Int32 {
+        let handle = Darwin.open(folder.location.path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard handle >= 0 else { return errno }
+        defer { close(handle) }
+        var opened = stat()
+        guard fstat(handle, &opened) == 0 else { return errno }
+        guard UInt64(opened.st_ino) == folder.identity.inode else { return ESTALE }
+        return source.withUnsafeFileSystemRepresentation { from in
+            guard let from else { return EINVAL }
+            return renameatx_np(AT_FDCWD, from, handle, name, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+        }
+    }
+
     /// "Tool.dmg" → "Tool 2.dmg", "Tool 3.dmg"…; folders keep their whole name: "Build 2".
     static func numbered(_ url: URL, _ number: Int, isDirectory: Bool) -> URL {
         let folder = url.deletingLastPathComponent()
@@ -140,39 +156,57 @@ enum FreeSpace {
 
 /// Puts items back from the Trash. Never overwrites: a taken location is a
 /// conflict that the user resolves with "keep both", a new name or "skip".
+///
+/// Every attempt starts with the complete check, also the first one and every one after a
+/// question: the item and its state in the Trash, its disk, and the folder it came from.
 struct TrashRestorer: Sendable {
     var volumes: any VolumeIdentifying = SystemVolumeIdentity()
+    var connected: @Sendable () -> [MountedVolume] = { MountedVolume.connected() }
 
-    /// - Parameter decide: Asked once per conflict, and again when the chosen name cannot
-    ///   be used. Not asked when an earlier answer had `applyToAll`. Called off the main
-    ///   thread; hop to the main actor for UI.
-    ///   The "apply to all" answer lasts for this call only.
+    /// - Parameters:
+    ///   - confirmFolder: Asked when the original folder was recreated, once per item, also
+    ///     with `applyToAll`. Without it such an item stays in the Trash.
+    ///   - decide: Asked once per conflict, and again when the chosen name cannot be used.
+    ///     Not asked when an earlier answer had `applyToAll`, which lasts for this call only.
+    ///
+    ///   Both are called off the main thread; hop to the main actor for UI.
     func restore(_ records: [TrashRecord],
+                 confirmFolder: @escaping @Sendable (RestoreFolderQuestion) async -> Bool = { _ in false },
                  decide: @escaping @Sendable (RestoreConflict) async -> RestoreDecision) async -> RestoreResult {
+        let folders = FolderAuthorizer(volumes: volumes, connected: connected)
         var remembered: RestoreDecision.Choice?
         var outcomes: [RestoreOutcome] = []
         for record in records {
-            outcomes.append(RestoreOutcome(record: record,
-                                           status: await restore(record, remembered: &remembered, decide: decide)))
+            let status = await restore(record, folders: folders, remembered: &remembered,
+                                       confirmFolder: confirmFolder, decide: decide)
+            outcomes.append(RestoreOutcome(record: record, status: status))
         }
         return RestoreResult(outcomes: outcomes)
     }
 
-    private func restore(_ record: TrashRecord, remembered: inout RestoreDecision.Choice?,
+    private func restore(_ record: TrashRecord, folders: FolderAuthorizer, remembered: inout RestoreDecision.Choice?,
+                         confirmFolder: @Sendable (RestoreFolderQuestion) async -> Bool,
                          decide: @Sendable (RestoreConflict) async -> RestoreDecision) async -> RestoreOutcome.Status {
-        let before: Verified
-        switch verify(record) {
-        case let .passed(value): before = value
-        case let .refused(status): return status
+        // Nothing is asked about an item that cannot be restored anyway.
+        if let problem = itemProblem(record) { return problem }
+        let shown = await folders.compare(record.folder.location, with: record.folder)
+        guard shown.canBeAccepted, let folder = shown.selected else { return Self.status(for: shown) }
+        if shown.needsConsent, await !confirmFolder(RestoreFolderQuestion(record: record, comparison: shown)) {
+            return .skipped(.originalFolderChanged)
         }
-        switch ExclusiveMove.move(record.trashed, to: record.original) {
-        case 0: return .restored(record.original)
-        case EEXIST, ENOTEMPTY: break
-        case let code: return status(for: code, record)
+        let target = Target(folder: folder, consent: shown.needsConsent)
+        let original = record.original.lastPathComponent
+
+        switch await move(record, to: target, as: [original], folders: folders) {
+        case .moved: return .restored(target.url(original, for: record))
+        case .taken: break
+        case .badName: return .failed(.other)
+        case let .refused(status): return status
         }
 
         // The original location is taken.
-        var conflict = RestoreConflict(record: record, existing: record.original)
+        let existing = target.url(original, for: record)
+        var conflict = RestoreConflict(record: record, existing: existing)
         for _ in 0..<Self.maximumQuestions {
             let choice: RestoreDecision.Choice
             if let remembered {
@@ -182,31 +216,34 @@ struct TrashRestorer: Sendable {
                 remembered = decision.remembered
                 choice = decision.choice
             }
-            if choice == .skip { return .skipped(.conflictSkipped) }
-            if case let .rename(name) = choice, let problem = RestoreName.problem(in: name) {
-                conflict = RestoreConflict(record: record, existing: record.original, problem: .invalidName(problem))
-                continue
-            }
-
-            // The answer may have taken minutes. What was true before it proves nothing now:
-            // the Trash may be emptied, the disk swapped or the folder replaced.
-            switch verify(record) {
-            case let .passed(now): guard now.folder == before.folder else { return .skipped(.originalFolderChanged) }
-            case let .refused(status): return status
-            }
-            guard case let .rename(name) = choice else {
-                return restoreNumbered(record, isDirectory: before.isDirectory)
-            }
-            let target = record.original.deletingLastPathComponent()
-                .appending(path: name, directoryHint: before.isDirectory ? .isDirectory : .notDirectory)
-            switch ExclusiveMove.move(record.trashed, to: target) {
-            case 0: return name == record.original.lastPathComponent ? .restored(target) : .restoredAsCopy(target)
-            case EEXIST, ENOTEMPTY:
-                // Taken, perhaps only a moment ago: ask again instead of picking a name.
-                conflict = RestoreConflict(record: record, existing: target, problem: .nameTaken)
-            case ENAMETOOLONG, EILSEQ, EINVAL:
-                conflict = RestoreConflict(record: record, existing: record.original, problem: .invalidName(.notSupported))
-            case let code: return status(for: code, record)
+            switch choice {
+            case .skip:
+                return .skipped(.conflictSkipped)
+            case .keepBoth:
+                let isDirectory = (try? ScanEntry.read(record.trashed).get())?.isDirectory == true
+                let free = (2...999).lazy.map {
+                    ExclusiveMove.numbered(record.original, $0, isDirectory: isDirectory).lastPathComponent
+                }
+                switch await move(record, to: target, as: free, folders: folders) {
+                case let .moved(name): return .restoredAsCopy(target.url(name, for: record))
+                case .taken, .badName: return .failed(.other)
+                case let .refused(status): return status
+                }
+            case let .rename(name):
+                if let problem = RestoreName.problem(in: name) {
+                    conflict = RestoreConflict(record: record, existing: existing, problem: .invalidName(problem))
+                    continue
+                }
+                let place = target.url(name, for: record)
+                switch await move(record, to: target, as: [name], folders: folders) {
+                case .moved: return name == original ? .restored(place) : .restoredAsCopy(place)
+                case .taken:
+                    // Taken, perhaps only a moment ago: ask again instead of picking a name.
+                    conflict = RestoreConflict(record: record, existing: place, problem: .nameTaken)
+                case .badName:
+                    conflict = RestoreConflict(record: record, existing: existing, problem: .invalidName(.notSupported))
+                case let .refused(status): return status
+                }
             }
         }
         return .skipped(.conflictSkipped)
@@ -215,56 +252,93 @@ struct TrashRestorer: Sendable {
     /// Ends a restore whose `decide` keeps giving an unusable name without a user involved.
     static let maximumQuestions = 100
 
-    private func restoreNumbered(_ record: TrashRecord, isDirectory: Bool) -> RestoreOutcome.Status {
-        for number in 2...999 {
-            let candidate = ExclusiveMove.numbered(record.original, number, isDirectory: isDirectory)
-            switch ExclusiveMove.move(record.trashed, to: candidate) {
-            case 0: return .restoredAsCopy(candidate)
+    // MARK: Moving
+
+    /// The folder an item may go to, and whether the user had to agree to it.
+    private struct Target {
+        let folder: FolderPlace
+        let consent: Bool
+
+        /// As the user knows the place: the system reports `/var` as `/private/var`.
+        func url(_ name: String, for record: TrashRecord) -> URL {
+            let original = record.original.deletingLastPathComponent()
+            let isSame = FolderAuthorizer.isSamePath(folder.location, original)
+            if isSame, name == record.original.lastPathComponent { return record.original }
+            return (isSame ? original : folder.location).appending(path: name, directoryHint: .notDirectory)
+        }
+    }
+
+    private enum Attempt {
+        case moved(String)
+        /// Every name is taken.
+        case taken
+        case badName
+        case refused(RestoreOutcome.Status)
+    }
+
+    /// Checks everything and moves right after it, under the first free name. A question
+    /// may have taken minutes: what was true before it proves nothing now.
+    private func move(_ record: TrashRecord, to target: Target, as names: some Sequence<String>,
+                      folders: FolderAuthorizer) async -> Attempt {
+        if let problem = itemProblem(record) { return .refused(problem) }
+        let now = await folders.compare(record.folder.location, with: record.folder)
+        guard now.canBeAccepted else { return .refused(Self.status(for: now)) }
+        // An agreement is about the folder that was shown, and about no other.
+        guard now.selected == target.folder else { return .refused(.skipped(.originalFolderChanged)) }
+        do {
+            _ = try await folders.authorize(now, consent: target.consent)
+        } catch FolderRefusal.notAccepted(let result) {
+            return .refused(Self.status(for: FolderComparison(result: result, previous: now.previous, selected: now.selected)))
+        } catch {
+            return .refused(.skipped(.originalFolderChanged))
+        }
+        for name in names {
+            switch ExclusiveMove.move(record.trashed, into: target.folder, as: name) {
+            case 0: return .moved(name)
             case EEXIST, ENOTEMPTY: continue
-            case let code: return status(for: code, record)
+            case ENAMETOOLONG, EILSEQ, EINVAL: return .badName
+            case ESTALE: return .refused(.skipped(.originalFolderChanged))
+            case EACCES, EPERM, EROFS: return .refused(.skipped(.permissionDenied))
+            case ENOENT:
+                // The item, the folder or the whole disk went away since the check: look which.
+                if let problem = itemProblem(record) { return .refused(problem) }
+                let gone = await folders.compare(record.folder.location, with: record.folder)
+                return .refused(gone.canBeAccepted ? .failed(.other) : Self.status(for: gone))
+            default: return .refused(.failed(.other))
             }
         }
-        return .failed(.other)
+        return .taken
     }
 
     // MARK: Checks
 
-    private struct Verified {
-        let isDirectory: Bool
-        /// The folder the item goes back to.
-        let folder: ScanItem.ID
+    /// Nil while the item is the one that was moved, unchanged and on the same disk.
+    private func itemProblem(_ record: TrashRecord) -> RestoreOutcome.Status? {
+        if let problem = identityProblem(record) { return problem }
+        guard let expected = record.fingerprint else { return .skipped(.fingerprintUnavailable) }
+        switch ItemFingerprint.ofTrashed(record.trashed) {
+        case let .success(current): guard current == expected else { return .skipped(.modified) }
+        case .failure(.vanished): return identityProblem(record) ?? .skipped(.modified)
+        case .failure(.denied): return .skipped(.permissionDenied)
+        case .failure(.failed): return .failed(.other)
+        }
+        // Looking through a large folder takes a while: the disk may have been swapped since.
+        return identityProblem(record)
     }
 
-    private enum Verification {
-        case passed(Verified)
-        case refused(RestoreOutcome.Status)
-    }
-
-    /// The same item in the Trash, the disk it was moved on, and the folder it came from.
-    private func verify(_ record: TrashRecord) -> Verification {
+    private func identityProblem(_ record: TrashRecord) -> RestoreOutcome.Status? {
         let trashed: ScanEntry
         switch ScanEntry.read(record.trashed) {
         case let .success(entry): trashed = entry
         case .failure(.vanished):
             // Only gone from the Trash if this still is the Trash of that disk.
-            let problem = volumeProblem(record, at: record.trashed.deletingLastPathComponent())
-            return .refused(.skipped(problem ?? .notInTrash))
-        case .failure(.denied): return .refused(.skipped(.permissionDenied))
-        case .failure(.failed): return .refused(.failed(.other))
+            return .skipped(volumeProblem(record, at: record.trashed.deletingLastPathComponent()) ?? .notInTrash)
+        case .failure(.denied): return .skipped(.permissionDenied)
+        case .failure(.failed): return .failed(.other)
         }
-        if let problem = volumeProblem(record, at: record.trashed) { return .refused(.skipped(problem)) }
-        guard trashed.id == record.item.id else { return .refused(.skipped(.identityChanged)) }
-
-        // The folder must still be there; it is never recreated.
-        let folder = record.original.deletingLastPathComponent()
-        switch ScanEntry.read(folder) {
-        case let .success(parent) where parent.isDirectory:
-            if let problem = volumeProblem(record, at: folder) { return .refused(.skipped(problem)) }
-            return .passed(Verified(isDirectory: trashed.isDirectory, folder: parent.id))
-        case .success, .failure(.vanished): return .refused(.skipped(.originalFolderMissing))
-        case .failure(.denied): return .refused(.skipped(.permissionDenied))
-        case .failure(.failed): return .refused(.failed(.other))
-        }
+        if let problem = volumeProblem(record, at: record.trashed) { return .skipped(problem) }
+        // Not `trashed.id`: its device number changes when the same disk is connected again.
+        return trashed.inode == record.item.fileNumber ? nil : .skipped(.identityChanged)
     }
 
     /// Asks the system every time, like the check before the move to the Trash.
@@ -274,14 +348,16 @@ struct TrashRestorer: Sendable {
         return FileIdentity.isSame(current, expected) ? nil : .volumeIdentityChanged
     }
 
-    private func status(for code: Int32, _ record: TrashRecord) -> RestoreOutcome.Status {
-        switch code {
-        case EACCES, EPERM, EROFS: return .skipped(.permissionDenied)
-        case ENOENT:
-            // The item, the folder or the whole disk went away since the check: look which.
-            if case let .refused(status) = verify(record) { return status }
-            return .failed(.other)
-        default: return .failed(.other)
+    private static func status(for comparison: FolderComparison) -> RestoreOutcome.Status {
+        switch comparison.result {
+        case .same, .recreated: .skipped(.originalFolderChanged)
+        // Not a folder at all, such as a file with its name.
+        case .otherFolder: .skipped(comparison.selected == nil ? .originalFolderMissing : .originalFolderChanged)
+        case .missing: .skipped(.originalFolderMissing)
+        case .otherVolume: .skipped(.volumeIdentityChanged)
+        case .volumeOffline, .volumeUnidentified: .skipped(.volumeIdentityUnavailable)
+        case .accessDenied: .skipped(.permissionDenied)
+        case .unreadable: .failed(.other)
         }
     }
 }

@@ -111,8 +111,8 @@ Geçmiş ekranı açıldığında ve geri almadan hemen önce, her `inTrash` bil
 
 1. Yer imi çözülebiliyor mu? Bayatsa yenilenir; çözülemiyorsa `accessDenied`, disk bağlı değilse `volumeOffline`.
 2. Çöp Sepeti'ndeki konumda aynı `volumeID + inode` var mı? Yoksa `notInTrash`; Çöp Sepeti boşaltılmış demektir.
-3. Parmak izi aynı mı? Değilse geri alma yine mümkün, ama arayüz "Çöp Sepeti'ndeyken değişti" uyarısı gösterir.
-4. Özgün klasör var mı? Yoksa `originalFolderMissing`. Klasör yeniden oluşturulmaz.
+3. Parmak izi aynı mı? Değilse öğe Arın'dan geri alınmaz (`modified`) ve arayüz "Çöp Sepeti'ndeyken değişti" der.
+4. Özgün klasör var mı? Yoksa `originalFolderMissing`. Klasör yeniden oluşturulmaz. Yerinde başka bir klasör varsa öğe ancak kullanıcı o klasörü onaylarsa geri alınır.
 
 Yalnız bu denetimden geçen biletler için "Geri al" düğmesi gösterilir. Böylece Çöp Sepeti boşaltılmışsa geri alma sözü verilmemiş olur.
 
