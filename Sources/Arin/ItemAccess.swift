@@ -17,6 +17,13 @@ struct ItemTarget: Hashable, Sendable {
         volume = item.volume
     }
 
+    /// The item that was just read at a location.
+    init(_ entry: ScanEntry, volume: ScanVolume) {
+        location = entry.url
+        id = entry.id
+        self.volume = volume
+    }
+
     /// The item's number on its disk. The other part of `id`, the device number, changes
     /// when the disk is connected again; which disk it is, `volume` tells.
     fileprivate var inode: UInt64? { id.rawValue.split(separator: ":").last.flatMap { UInt64($0) } }

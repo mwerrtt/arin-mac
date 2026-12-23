@@ -30,13 +30,14 @@ struct SessionProtection: View {
 }
 
 struct FileActions: View {
-    let item: ScanItem
-    let roots: [URL]
+    /// Verifies the item before anything is shown.
+    let open: @MainActor (ItemAccess.Purpose) async throws -> ItemAccess
     let logAccess: (AccessEvent) -> Void
+    var explain: (any Error) -> String = { _ in "Öğe doğrulanamadı veya erişilemiyor. Yeniden tara." }
     @State private var preview: URL?
     @State private var grant: ItemAccess?
     @State private var pending: ItemAccess.Purpose?
-    @State private var error = false
+    @State private var error: String?
 
     var body: some View {
         HStack {
@@ -48,7 +49,7 @@ struct FileActions: View {
             guard let pending else { return }
             defer { if !Task.isCancelled { self.pending = nil } }
             do {
-                let access = try await ItemAccess.open(ItemTarget(item), for: pending, scopes: roots)
+                let access = try await open(pending)
                 guard !Task.isCancelled else { access.close(); return }
                 switch pending {
                 case .reveal:
@@ -60,12 +61,12 @@ struct FileActions: View {
                     preview = access.url
                     logAccess(.preview)
                 }
-            } catch { if !Task.isCancelled { self.error = true } }
+            } catch { if !Task.isCancelled { self.error = explain(error) } }
         }
         .quickLookPreview($preview)
         .onChange(of: preview) { if preview == nil { release() } }
         .onDisappear { pending = nil; preview = nil; release() }
-        .alert("Öğe doğrulanamadı veya erişilemiyor. Yeniden tara.", isPresented: $error) { Button("Tamam") {} }
+        .alert(error ?? "", isPresented: Binding { error != nil } set: { if !$0 { error = nil } }) { Button("Tamam") {} }
     }
 
     private func release() {
