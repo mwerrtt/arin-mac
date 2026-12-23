@@ -3,6 +3,12 @@ import SwiftUI
 @testable import Arin
 
 final class CleanupExperienceTests: XCTestCase {
+    func testPartialComparisonUsesLowerBound() {
+        let receipt = CleanupReceipt(sample: false, stopped: false, count: 1, selected: 10, eligible: 10,
+                                     daily: nil, previous: 2_000_000_000, lowerBound: true)
+        XCTAssertTrue(receipt.comparison.contains("en az 2 GB"))
+    }
+
     func testCustomNameRejectsPathAndExistingNames() {
         let original = "Arin.dmg"
         for bad in ["", ".", "..", "../a", "a:b", "x\n", "a/", "ARIN.dmg", " x", String(repeating: "ü", count: 128)] {

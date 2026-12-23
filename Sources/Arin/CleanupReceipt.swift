@@ -9,6 +9,7 @@ struct CleanupReceipt {
     let eligible: Int64
     let daily: Int64?
     let previous: Int64?
+    var lowerBound = false
 
     var status: String {
         if stopped { return "Örnek işlem durduruldu" }
@@ -16,7 +17,7 @@ struct CleanupReceipt {
     }
     var comparison: String {
         guard let previous else { return "Karşılaştırılabilir bir önceki temizlik yok." }
-        return "Önceki temizlikte taşınan · " + Volume.format(previous)
+        return "Önceki temizlikte taşınan · " + (lowerBound ? "en az " : "") + Volume.format(previous)
     }
     var metrics: [(String, String)] {
         [("Seçilen", Volume.format(selected)),

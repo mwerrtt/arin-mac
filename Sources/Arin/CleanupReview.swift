@@ -53,6 +53,7 @@ struct CleanupReview: View {
     @State private var choosing = true
     @State private var daily: Int64?
     @State private var previous: Int64?
+    @State private var lowerBound = false
     private var targets: [ScanItem] { flow.simulatedMoves.filter { restoring.contains($0.id) } }
 
     var body: some View {
@@ -114,10 +115,19 @@ struct CleanupReview: View {
                     let example = HistoryDisplay.example(at: Date())
                     daily = example.day.difference
                     previous = example.runs.first?.moved.allocatedSize
-                } else if let first = flow.entries.first, case let .identified(id) = first.volume,
-                          flow.entries.allSatisfy({ $0.volume == first.volume }) {
-                    daily = await HistoryStore.shared.today(on: id)?.difference
-                    previous = await HistoryStore.shared.runs().first { $0.state == .completed && $0.volumes == [id] }?.moved.allocatedSize
+                } else {
+                    let ids = flow.entries.compactMap { item -> String? in
+                        guard case let .identified(id) = item.volume else { return nil }
+                        return id
+                    }
+                    guard ids.count == flow.entries.count, !ids.isEmpty else { return }
+                    let disks = Array(Set(ids))
+                    if disks.count == 1, let id = disks.first {
+                        daily = await HistoryStore.shared.today(on: id)?.difference
+                    }
+                    let figures = await HistoryStore.shared.previousCompleted(on: disks)?.figures
+                    previous = figures?.moved.allocatedSize
+                    lowerBound = (figures?.unknown.count ?? 0) > 0
                 }
             }
             guard flow.stage == .running else { return }
@@ -280,7 +290,7 @@ struct CleanupReview: View {
         return CleanupReceipt(sample: scan.sample, stopped: flow.stopped,
                               count: flow.result?.estimate.count ?? flow.simulatedMoves.count, selected: selected,
                               eligible: flow.result?.estimate.allocatedSize ?? flow.simulatedMoves.reduce(0) { $0 + $1.allocatedSize },
-                              daily: daily, previous: previous)
+                              daily: daily, previous: previous, lowerBound: lowerBound)
     }
 
     private var summary: some View {
