@@ -240,6 +240,16 @@ struct HistoryRecovery: Hashable, Sendable {
 
 Kurtarma ikinci kez çalışırsa aynı sonucu verir. Kurtarma sırasında çökme de güvenlidir.
 
+### 6.3 Uygulanan hali
+
+- `CleanupJournal`, 5. bölümdeki akışı `CleanupSession` için yürütür. Gerçek temizlik onsuz başlatılmamalıdır; yalnız taşıdığını hemen geri alan `--trash-probe` onu kullanmaz.
+- `RestoreReconciler` açık kayıtları disklerle karşılaştırır, `HistoryStore.settle()` sonucu tek seferde işler. Geri alma veya o kaydın temizliği sürerken kayda dokunmaz.
+- Çöp Sepeti'nin yeri bilinmiyorsa kullanıcının gerçek ana klasöründen veya diskin `.Trashes` klasöründen bulunur. Tahmin edilen yer yoksa sonuç "boş" değil `accessDenied` olur.
+- Kaydı olan bir öğe yalnız kaydıyla birlikte geri alınır (`RestoreSession(records:store:)`). Kayıt güncellenemezse `recordUnavailable` döner ve öğe Çöp Sepeti'nde kalır.
+- Çökmeden sonra bulunan öğenin parmak izi o anda alınır. Çökme ile açılış arasında Çöp Sepeti'nde yapılan bir değişiklik bu yüzden fark edilmez.
+- Oturumun bittiği yazılamazsa sonraki denetimde yeniden denenir; oturum o arada "sürüyor" sayılıp geçmişi silmeyi engellemez.
+- **Henüz yok:** yer imleri. İzin değişikliği gerektirdiği için 4. PR'dadır; o zamana kadar klasör ve Çöp Sepeti erişimi her açılışta yeniden gerekebilir.
+
 ## 7. Kalıcı klasör erişimi
 
 ### 7.1 Kapsam

@@ -29,6 +29,7 @@ actor HistoryStore {
 
     private let folder: URL
     private let retentionDays: @Sendable () -> Int
+    private let closedDays: @Sendable () -> Int
     private let now: @Sendable () -> Date
     private let timeZone: @Sendable () -> TimeZone
     private let keys: (any RestoreKeyProvider)?
@@ -51,6 +52,10 @@ actor HistoryStore {
     /// Cleanups deleted since launch. One of them may still be reporting.
     private var deletedRuns: Set<HistoryRun.ID> = []
     private var deletedTickets: Set<RestoreTicket.ID> = []
+    /// Cleanups that ended, but are still saved as running.
+    private var endings: [HistoryRun.ID: Ending] = [:]
+    /// Restores that are under way.
+    private var restoring: Set<UUID> = []
     /// The part that `deletionIncomplete` is about; nil when it is about everything.
     private var unfinished: HistoryDeletionScope?
     private var samplesSavedAt = Date.distantPast
@@ -58,12 +63,14 @@ actor HistoryStore {
 
     init(folder: URL,
          retentionDays: @escaping @Sendable () -> Int = { HistoryRetention.days() },
+         closedDays: @escaping @Sendable () -> Int = { RestoreRetention.days() },
          now: @escaping @Sendable () -> Date = { Date() },
          timeZone: @escaping @Sendable () -> TimeZone = { .autoupdatingCurrent },
          keys: (any RestoreKeyProvider)? = nil,
          files: DurableFiles = DurableFiles()) {
         self.folder = folder
         self.retentionDays = retentionDays
+        self.closedDays = closedDays
         self.now = now
         self.timeZone = timeZone
         self.keys = keys
@@ -200,12 +207,30 @@ actor HistoryStore {
     }
 
     func finish(_ run: HistoryRun.ID, stopped: Bool = false, freeSpaceChange: Int64? = nil) throws {
-        let date = now()
+        let end = Ending(state: stopped ? .stopped : .completed, date: now(), freeSpaceChange: freeSpaceChange)
+        do { try close(run, end) } catch let error as HistoryError where error == .notSaved || error == .uncertain {
+            // It did end. Otherwise it would count as running until the next launch.
+            endings[run] = end
+            throw error
+        }
+    }
+
+    private struct Ending { let state: HistoryRun.State, date: Date, freeSpaceChange: Int64? }
+
+    private func close(_ run: HistoryRun.ID, _ end: Ending) throws {
         try change { document in
             let index = try running(run, in: document)
-            document.runs[index].close(stopped ? .stopped : .completed)
-            document.runs[index].finishedAt = date
-            document.runs[index].freeSpaceChange = freeSpaceChange
+            document.runs[index].close(end.state)
+            document.runs[index].finishedAt = end.date
+            document.runs[index].freeSpaceChange = end.freeSpaceChange
+        }
+        endings[run] = nil
+    }
+
+    /// Saves the ends that could not be saved before.
+    private func closeEnded() {
+        for (run, end) in endings where (try? close(run, end)) == nil {
+            if !document.runs.contains(where: { $0.id == run && $0.state == .running }) { endings[run] = nil }
         }
     }
 
@@ -362,7 +387,7 @@ actor HistoryStore {
         load()
         try requireNoBlock()
         if let problem, problem != .damaged { throw HistoryError.unavailable(problem) }
-        guard !document.runs.contains(where: { $0.state == .running }) else { throw HistoryError.cleanupRunning }
+        try requireNothingRunning()
         let date = now()
         let archive = openArchive()
         // Not being able to look is not the same as nothing there.
@@ -405,9 +430,15 @@ actor HistoryStore {
     func delete(_ preview: HistoryDeletionPreview, givesUpRestoring: Bool) throws -> HistoryDeletionResult {
         guard givesUpRestoring || !preview.needsTicketConsent else { throw HistoryError.ticketConsentRequired }
         try requireSummaries(currentEpoch)
-        guard !document.runs.contains(where: { $0.state == .running }) else { throw HistoryError.cleanupRunning }
+        try requireNothingRunning()
         guard !preview.isEmpty || preview.scope.includesKey else { return HistoryDeletionResult(summaries: 0, measurements: 0, tickets: 0) }
         return try carryOut(preview.scope)
+    }
+
+    private func requireNothingRunning() throws {
+        closeEnded()
+        guard !document.runs.contains(where: { $0.state == .running }) else { throw HistoryError.cleanupRunning }
+        guard restoring.isEmpty else { throw HistoryError.restoreRunning }
     }
 
     private func carryOut(_ scope: HistoryDeletionScope) throws -> HistoryDeletionResult {
@@ -491,6 +522,132 @@ actor HistoryStore {
     func removeRestoreTicket(_ id: RestoreTicket.ID) throws {
         try require(currentEpoch)
         try changeArchive { try $0.remove(id) }
+    }
+
+    // MARK: Restoring
+
+    /// Keeps the history from being deleted until `restoreEnded`.
+    func restoreBegan(_ session: UUID) { restoring.insert(session) }
+    func restoreEnded(_ session: UUID) { restoring.remove(session) }
+
+    /// Records that an item is about to be moved back. Nothing may be moved unless this
+    /// returns true.
+    func startRestore(_ id: RestoreTicket.ID) -> Bool {
+        load()
+        guard block == nil, lock != nil, var ticket = openArchive().tickets[id], ticket.startRestore(at: now()) else { return false }
+        return (try? save(ticket, epoch: currentEpoch)) != nil
+    }
+
+    /// Records how it ended. If that cannot be saved, the next check finds it out.
+    func endRestore(_ id: RestoreTicket.ID, _ status: RestoreOutcome.Status) {
+        load()
+        guard block == nil, lock != nil, var ticket = openArchive().tickets[id], !ticket.state.isClosed else { return }
+        switch status {
+        case .restored: ticket.change(to: .restored, at: now())
+        case .restoredAsCopy: ticket.change(to: .restoredAsCopy, at: now())
+        // Not where it was, or not to be told: the next check looks further.
+        case .skipped(.notInTrash), .skipped(.identityChanged), .skipped(.volumeIdentityUnavailable),
+             .skipped(.volumeIdentityChanged): return
+        case .skipped, .failed:
+            guard ticket.restoreStartedAt != nil, let place = ticket.trashed else { return }
+            ticket.found(in: place, at: now())
+        }
+        try? save(ticket, epoch: currentEpoch)
+    }
+
+    // MARK: Recovery
+
+    /// Completes the summaries of ended cleanups with what the tickets tell. The same input
+    /// can be given again: without a change nothing is written. Creates no cleanup and no
+    /// item, and replaces no outcome that is known already.
+    @discardableResult
+    func recover(_ outcomes: [RecoveredOutcome]) throws -> HistoryRecovery {
+        load()
+        try requireNoBlock()
+        var completed = 0, unchanged = 0, conflicting = 0, missing = 0
+        var updated = document
+        for outcome in outcomes {
+            guard let run = updated.runs.firstIndex(where: { $0.id == outcome.runID }),
+                  let item = updated.runs[run].items.firstIndex(where: { $0.id == outcome.itemID }) else {
+                missing += 1
+                continue
+            }
+            // `record` updates a running one.
+            guard updated.runs[run].state != .running else { continue }
+            let status = updated.runs[run].items[item].status
+            switch (status.kind, outcome.result) {
+            case (.unknown, .moved):
+                updated.runs[run].items[item].status = .movedToTrash
+                completed += 1
+            case (.unknown, .notMoved):
+                updated.runs[run].items[item].status = .notMoved
+                completed += 1
+            case (.movedToTrash, .moved), (.skipped, .notMoved), (.failed, .notMoved): unchanged += 1
+            default: conflicting += 1
+            }
+        }
+        if completed > 0 {
+            let runs = updated.runs
+            try change { $0.runs = runs }
+        }
+        return HistoryRecovery(completed: completed, unchanged: unchanged, conflicting: conflicting, missing: missing)
+    }
+
+    /// Brings the tickets and then the summaries in line with what was seen on the disks.
+    /// Moves nothing. Doing it twice, or a crash in between, gives the same result.
+    /// - Parameter epoch: `currentEpoch` when the tickets were read.
+    func settle(_ looks: [RestoreLooked], epoch: Int, startup: StartupVolume? = nil) throws -> RestoreReconciliation {
+        try require(epoch)
+        guard restoring.isEmpty else { throw HistoryError.restoreRunning }
+        closeEnded()
+        let date = now()
+        let running = Set(document.runs.filter { $0.state == .running }.map(\.id))
+        var changed: [RestoreTicket] = [], discarded: [RestoreTicket] = []
+        for look in looks where !running.contains(look.ticket.runID) {
+            // Changed since it was read: what was seen is about the past.
+            guard openArchive().tickets[look.ticket.id] == look.ticket else { continue }
+            switch RestoreCheck.update(look.ticket, with: look.evidence, at: date, startup: startup) {
+            case .discard: discarded.append(look.ticket)
+            case let .keep(ticket):
+                if ticket.state != look.ticket.state || ticket.trashed != look.ticket.trashed
+                    || ticket.restoreStartedAt != look.ticket.restoreStartedAt { changed.append(ticket) }
+            }
+        }
+        var updated = 0, failed = 0
+        for ticket in changed {
+            do {
+                try save(ticket, epoch: epoch)
+                updated += 1
+            } catch { failed += 1 }
+        }
+
+        // The summary first: a ticket is only removed once nothing depends on it.
+        let seen = openArchive().tickets.values.filter { $0.trashed != nil && !running.contains($0.runID) }
+        let outcomes = seen.map { RecoveredOutcome(runID: $0.runID, itemID: $0.itemID, result: .moved) }
+            + discarded.map { RecoveredOutcome(runID: $0.runID, itemID: $0.itemID, result: .notMoved) }
+        guard let recovery = try? recover(outcomes) else {
+            return RestoreReconciliation(updated: updated, removed: 0, failed: failed + discarded.count, history: nil)
+        }
+        let all = Array(openArchive().tickets.values)
+        let kept = Set(RestoreRetention.kept(all, days: closedDays(), now: date).map(\.id))
+        var removed = 0
+        for id in Set(discarded.map(\.id)).union(all.map(\.id).filter { !kept.contains($0) }) {
+            do {
+                try removeRestoreTicket(id)
+                removed += 1
+            } catch { failed += 1 }
+        }
+        return RestoreReconciliation(updated: updated, removed: removed, failed: failed, history: recovery)
+    }
+
+    /// Summaries by cleanup and item, for the tickets that belong to them.
+    func restorableItems() -> [RestorableItem] {
+        let tickets = restoreTickets().filter { !$0.state.isClosed }
+        let runs = Dictionary(document.runs.map { ($0.id, $0) }) { first, _ in first }
+        return tickets.map { ticket in
+            let run = runs[ticket.runID]
+            return RestorableItem(ticket: ticket, cleanedAt: run?.startedAt, summary: run?.items.first { $0.id == ticket.itemID })
+        }
     }
 
     private func changeArchive(_ body: (inout RestoreArchive) throws -> Void) throws {
@@ -659,9 +816,21 @@ actor HistoryStore {
         let before = document.runs.count + document.days.count
         let limit = now().addingTimeInterval(-Double(max(1, retentionDays())) * 86_400)
         let oldestDay = day(of: limit)
-        document.runs.removeAll { $0.state != .running && $0.startedAt < limit }
+        if document.runs.contains(where: { $0.state != .running && $0.startedAt < limit }), let needed = neededRuns() {
+            document.runs.removeAll { $0.state != .running && $0.startedAt < limit && !needed.contains($0.id) }
+        }
         document.days.removeAll { $0.day < oldestDay }
         return document.runs.count + document.days.count != before
+    }
+
+    /// Cleanups with an item that may still be restored. Nil when nobody can tell, because
+    /// some tickets cannot be read: then no summary expires. The key is only asked for when
+    /// there are tickets.
+    private func neededRuns() -> Set<HistoryRun.ID>? {
+        guard let names = try? files.names(in: tickets) ?? [] else { return nil }
+        guard names.contains(where: { TicketFile.id($0) != nil }) else { return [] }
+        let archive = openArchive()
+        return archive.isComplete ? RestoreRetention.protectedRuns(Array(archive.tickets.values)) : nil
     }
 
     private func running(_ run: HistoryRun.ID, in document: Document) throws -> Int {

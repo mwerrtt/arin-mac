@@ -33,6 +33,9 @@ struct HistoryStatus: Codable, Hashable, Sendable {
     static let pending = HistoryStatus(.pending)
     static let movedToTrash = HistoryStatus(.movedToTrash)
     static let unknown = HistoryStatus(.unknown)
+    /// Found out after a crash: the item never left its place. A `skipped` code instead of a
+    /// new kind, which an older version could not read.
+    static let notMoved = HistoryStatus(.skipped, code: "notMoved")
 
     static func skipped(_ reason: CleanupSkipReason) -> HistoryStatus {
         HistoryStatus(.skipped, code: reason.rawValue)
@@ -189,6 +192,8 @@ enum HistoryError: Error, Equatable {
     case deletionIncomplete(Set<HistoryRemainder>)
     /// A cleanup is still running, so its history cannot be deleted.
     case cleanupRunning
+    /// Items are being restored, and their records are needed until that is done.
+    case restoreRunning
     /// Tickets are affected and the user has not agreed to that yet.
     case ticketConsentRequired
 }

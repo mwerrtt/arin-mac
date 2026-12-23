@@ -37,6 +37,9 @@ struct RestoreArchive {
     var unopenedCount: Int { unopened.count + newer.count }
     var fileCount: Int { tickets.count + unopenedCount + damaged }
 
+    /// Whether every ticket that may still be used was read.
+    var isComplete: Bool { obstacle == nil && unopenedCount == 0 }
+
     var state: RestoreStoreState {
         if let obstacle { return obstacle }
         if !newer.isEmpty { return .newerVersion }

@@ -395,11 +395,17 @@ final class RestoreTicketTests: XCTestCase {
         var ticket = inTrash()
         ticket.folderBookmark = Data([1])
         ticket.change(to: .accessDenied, at: start)
+        XCTAssertTrue(ticket.startRestore(at: start))
+        func fields() throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(ticket)) as? [String: Any])
+        }
+        let always: Set = ["id", "runID", "itemID", "kind", "identity", "original", "folderIdentity",
+                           "createdAt", "state", "trashed", "checkedAt"]
+        XCTAssertEqual(try Set(fields().keys), always.union(["folderBookmark", "accessDeniedSince", "restoreStartedAt"]))
         ticket.change(to: .restoredAsCopy, at: later)
         XCTAssertEqual(ticket.closedAt, later)
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(ticket)) as? [String: Any])
-        XCTAssertEqual(Set(object.keys), ["id", "runID", "itemID", "kind", "identity", "original", "folderBookmark", "folderIdentity",
-                                          "createdAt", "state", "trashed", "checkedAt", "closedAt"])
+        let object = try fields()
+        XCTAssertEqual(Set(object.keys), always.union(["closedAt"]))
         let trashed = try XCTUnwrap(object["trashed"] as? [String: Any])
         XCTAssertEqual(Set(trashed.keys), ["path", "movedAt", "fingerprint"])
     }

@@ -21,6 +21,7 @@ extension CleanupSkipReason {
         case .locked: "Öğe veya klasörü kilitli"
         case .readFailed: "Bilgiler okunamadı"
         case .ownerAppRunning: "İlgili uygulama açık"
+        case .restoreRecordUnavailable: "Geri alma kaydı yazılamadı, taşınmadı"
         case .cancelled: "İşlem durduruldu"
         }
     }

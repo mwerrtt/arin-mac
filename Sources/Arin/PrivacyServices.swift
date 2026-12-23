@@ -15,6 +15,7 @@ extension HistoryError {
     var privacyMessage: String {
         switch self {
         case .cleanupRunning: "Temizlik sürüyor. Tamamlandığında yeniden dene."
+        case .restoreRunning: "Geri alma sürüyor. Tamamlandığında yeniden dene."
         case .ticketConsentRequired: "Geri alma hakkından vazgeçmek için ayrı onay gerekli."
         case .inUse: "Geçmiş başka bir Arın oturumunda açık."
         case .deletionIncomplete: "Silme yarım kaldı. Arın yeniden açıldığında aynı işlem sürdürülecek."
