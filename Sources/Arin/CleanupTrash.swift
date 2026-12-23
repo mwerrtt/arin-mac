@@ -177,22 +177,32 @@ struct TrashRestorer: Sendable {
         var remembered: RestoreDecision.Choice?
         var outcomes: [RestoreOutcome] = []
         for record in records {
-            let status = await restore(record, folders: folders, remembered: &remembered,
-                                       confirmFolder: confirmFolder, decide: decide)
+            // A cancelled task finishes the item it is at and leaves the rest in the Trash.
+            let status = Task.isCancelled ? .skipped(.cancelled)
+                : await restore(record, folders: folders, remembered: &remembered,
+                                confirmFolder: confirmFolder, decide: decide)
             outcomes.append(RestoreOutcome(record: record, status: status))
         }
-        return RestoreResult(outcomes: outcomes)
+        let isStopped = outcomes.contains { $0.status == .skipped(.cancelled) }
+        return RestoreResult(outcomes: outcomes, completion: isStopped ? .stopped : .completed)
     }
 
-    private func restore(_ record: TrashRecord, folders: FolderAuthorizer, remembered: inout RestoreDecision.Choice?,
-                         confirmFolder: @Sendable (RestoreFolderQuestion) async -> Bool,
-                         decide: @Sendable (RestoreConflict) async -> RestoreDecision) async -> RestoreOutcome.Status {
+    /// One item. Shared by `restore(_:confirmFolder:decide:)` and `RestoreSession`.
+    /// - Parameters: The questions answer nil when the restore was stopped meanwhile. The
+    ///   item then stays in the Trash as `cancelled`.
+    func restore(_ record: TrashRecord, folders: FolderAuthorizer, remembered: inout RestoreDecision.Choice?,
+                 confirmFolder: @Sendable (RestoreFolderQuestion) async -> Bool?,
+                 decide: @Sendable (RestoreConflict) async -> RestoreDecision?) async -> RestoreOutcome.Status {
         // Nothing is asked about an item that cannot be restored anyway.
         if let problem = itemProblem(record) { return problem }
         let shown = await folders.compare(record.folder.location, with: record.folder)
         guard shown.canBeAccepted, let folder = shown.selected else { return Self.status(for: shown) }
-        if shown.needsConsent, await !confirmFolder(RestoreFolderQuestion(record: record, comparison: shown)) {
-            return .skipped(.originalFolderChanged)
+        if shown.needsConsent {
+            switch await confirmFolder(RestoreFolderQuestion(record: record, comparison: shown)) {
+            case true?: break
+            case false?: return .skipped(.originalFolderChanged)
+            case nil: return .skipped(.cancelled)
+            }
         }
         let target = Target(folder: folder, consent: shown.needsConsent)
         let original = record.original.lastPathComponent
@@ -212,7 +222,7 @@ struct TrashRestorer: Sendable {
             if let remembered {
                 choice = remembered
             } else {
-                let decision = await decide(conflict)
+                guard let decision = await decide(conflict) else { return .skipped(.cancelled) }
                 remembered = decision.remembered
                 choice = decision.choice
             }

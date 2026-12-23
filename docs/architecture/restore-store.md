@@ -321,6 +321,13 @@ Oturum içi geri alma 2.–5. adımları **her denemeden önce** uygular; ilk de
 
 1. adım ve kalıcı kayıtlardan (`RestoreTicket`) geri alma, bağlama PR'ındadır.
 
+`RestoreSession` bu motorun üzerinde ilerlemeyi, soruları ve durdurmayı yönetir:
+
+- Sorular olay olarak gelir, yanıt oturuma verilir. Yanıt gelene kadar başka öğe taşınmaz; süre sınırı yoktur.
+- "Durdur", taşınmakta olan öğeyi tamamlar. Yanıt bekleyen öğe ve sıradakiler `cancelled` olarak Çöp Sepeti'nde kalır; sonradan gelen yanıt kabul edilmez.
+- Oturum pencereye bağlı değildir; uygulama boyunca yaşayan bir sahibi olmalıdır. Son sahibi bırakınca durur.
+- Tek öğeyi yeniden denemek yeni bir oturumdur: bütün denetimler baştan yapılır, "Tümüne uygula" taşınmaz.
+
 ## 8. Harici diskler
 
 - Kayıt ve anahtar her zaman başlangıç diskindedir. Harici diske Arın dosyası yazılmaz.
