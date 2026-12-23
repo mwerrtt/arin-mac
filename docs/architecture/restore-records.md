@@ -151,3 +151,11 @@ Bu yüzden kayıtlarda her yerde Foundation değeri kullanılır; `getattrlist` 
 - **Atlama:** Yalnız ilgili öğe atlanır. `volumeIdentityUnavailable` kimliğin doğrulanamadığını, `volumeIdentityChanged` taramadakinden başka bir diskte olduğunu bildirir.
 - **Geçersiz kılma yok:** Bu denetimi kapatan bir ayar, parametre veya onay bulunmaz.
 - **Kalıcı depo bağlandığında:** Son denetimden geçen öğenin `pending` kaydı diske yazılmadan taşıma başlamaz (G20). Kaydı beklemek zaman aldığı için depo PR'ında disk, kayıt yazıldıktan sonra yeniden denetlenecek.
+
+## Klasör kimliği ve saklanan erişimler
+
+- **Kayıttaki klasör:** Özgün klasörün kimliği (disk UUID'si ve dosya numarası) taşımadan önce `folderIdentity` alanına yazılır. Yol tek başına kimlik sayılmaz; alan boşsa klasör karşılaştırılamaz.
+- **Karşılaştırma:** `FolderAuthorizer.compare` seçilen klasörü açar, içeriğini okumaz. Sembolik bağlantı, bulunduğu yer değil gösterdiği yer sayılır; özgün konuma konan bir bağlantı yeniden oluşturulmuş klasör kabul edilmez. Önce diski, sonra dosya numarasını karşılaştırır.
+- **Onay:** Aynı klasör onay istemez; yeri değiştiyse yeni yeri gösterilir. Yeniden oluşturulmuş klasör, gösterilen klasöre bağlı ve bir kez geçerli onay ister. Farklı disk hiçbir onayla kabul edilmez.
+- **Son denetim:** `authorize` işlemden hemen önce çağrılır ve klasöre yeniden bakar. Gösterilenden farklıysa onay düşer.
+- **Erişimleri kaldırma:** `removeFolderAccesses` yalnız listelenen kayıtların klasör yer imini siler; geri alma kaydı kalır. macOS izinleri değişmez.

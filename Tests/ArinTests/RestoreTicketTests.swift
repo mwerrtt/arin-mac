@@ -10,7 +10,7 @@ final class RestoreTicketTests: XCTestCase {
 
     private func pending(run: UUID = UUID(), volume: String = "V") -> RestoreTicket {
         RestoreTicket(runID: run, itemID: UUID(), kind: .file, identity: FileIdentity(volumeID: volume, inode: 42),
-                      original: "/Users/ornek/Downloads/Gizli.dmg", at: start)
+                      original: "/Users/ornek/Downloads/Gizli.dmg", folderIdentity: FileIdentity(volumeID: volume, inode: 7), at: start)
     }
 
     private func inTrash(run: UUID = UUID(), fingerprint: String? = "f1", volume: String = "V") -> RestoreTicket {
@@ -398,7 +398,7 @@ final class RestoreTicketTests: XCTestCase {
         ticket.change(to: .restoredAsCopy, at: later)
         XCTAssertEqual(ticket.closedAt, later)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(ticket)) as? [String: Any])
-        XCTAssertEqual(Set(object.keys), ["id", "runID", "itemID", "kind", "identity", "original", "folderBookmark",
+        XCTAssertEqual(Set(object.keys), ["id", "runID", "itemID", "kind", "identity", "original", "folderBookmark", "folderIdentity",
                                           "createdAt", "state", "trashed", "checkedAt", "closedAt"])
         let trashed = try XCTUnwrap(object["trashed"] as? [String: Any])
         XCTAssertEqual(Set(trashed.keys), ["path", "movedAt", "fingerprint"])
