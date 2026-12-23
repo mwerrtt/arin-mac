@@ -32,41 +32,45 @@ struct SessionProtection: View {
 struct FileActions: View {
     let item: ScanItem
     let roots: [URL]
+    let logAccess: (AccessEvent) -> Void
     @State private var preview: URL?
-    @State private var grants: [URL] = []
+    @State private var grant: ItemAccess?
+    @State private var pending: ItemAccess.Purpose?
     @State private var error = false
 
     var body: some View {
         HStack {
-            Button("Finder’da göster") {
-                guard open() else { return }
-                NSWorkspace.shared.activateFileViewerSelecting([item.location])
-                release()
-            }
-            Button("Quick Look") {
-                if open() { preview = item.location }
-            }.disabled(preview != nil)
+            Button("Finder’da göster") { pending = .reveal }
+            Button("Quick Look") { pending = .preview }
+        }
+        .disabled(pending != nil || grant != nil)
+        .task(id: pending) {
+            guard let pending else { return }
+            defer { if !Task.isCancelled { self.pending = nil } }
+            do {
+                let access = try await ItemAccess.open(ItemTarget(item), for: pending, scopes: roots)
+                guard !Task.isCancelled else { access.close(); return }
+                switch pending {
+                case .reveal:
+                    NSWorkspace.shared.activateFileViewerSelecting([access.url])
+                    logAccess(.finder)
+                    access.close()
+                case .preview:
+                    grant = access
+                    preview = access.url
+                    logAccess(.preview)
+                }
+            } catch { if !Task.isCancelled { self.error = true } }
         }
         .quickLookPreview($preview)
         .onChange(of: preview) { if preview == nil { release() } }
-        .onDisappear { release() }
-        .alert("Öğe değişmiş veya erişilemiyor. Yeniden tara.", isPresented: $error) { Button("Tamam") {} }
-    }
-
-    private func open() -> Bool {
-        release()
-        grants = roots.filter { $0.startAccessingSecurityScopedResource() }
-        guard case let .success(entry) = ScanEntry.read(item.location), !entry.isSymbolicLink, entry.id == item.id else {
-            release()
-            error = true
-            return false
-        }
-        return true
+        .onDisappear { pending = nil; preview = nil; release() }
+        .alert("Öğe doğrulanamadı veya erişilemiyor. Yeniden tara.", isPresented: $error) { Button("Tamam") {} }
     }
 
     private func release() {
-        grants.forEach { $0.stopAccessingSecurityScopedResource() }
-        grants = []
+        grant?.close()
+        grant = nil
     }
 }
 

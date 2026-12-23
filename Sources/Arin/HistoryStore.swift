@@ -23,6 +23,8 @@ actor HistoryStore {
     private static let damagedPrefix = "summary.corrupt-"
     /// Present while the history is being deleted.
     private static let markerName = "deleting"
+    /// The same for a part of it. Holds the `HistoryDeletionScope`.
+    private static let scopeName = "deleting-scope"
     static let sampleInterval: TimeInterval = 15 * 60
 
     private let folder: URL
@@ -48,6 +50,9 @@ actor HistoryStore {
     private var archive: RestoreArchive?
     /// Cleanups deleted since launch. One of them may still be reporting.
     private var deletedRuns: Set<HistoryRun.ID> = []
+    private var deletedTickets: Set<RestoreTicket.ID> = []
+    /// The part that `deletionIncomplete` is about; nil when it is about everything.
+    private var unfinished: HistoryDeletionScope?
     private var samplesSavedAt = Date.distantPast
     private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
 
@@ -141,7 +146,8 @@ actor HistoryStore {
     func retry() -> HistoryStoreStatus {
         load()
         switch block {
-        case .deletionIncomplete: try? deleteAll()
+        case .deletionIncomplete:
+            if let unfinished { _ = try? carryOut(unfinished) } else { try? deleteAll() }
         case .inUse: loaded = false
         // Reading again would forget which tickets are uncertain.
         case nil where problem == .unreadable && archive?.state != .writeUncertain: loaded = false
@@ -265,18 +271,9 @@ actor HistoryStore {
     func deleteAll() throws {
         load()
         do { try claimFolder() } catch HistoryError.deletionIncomplete { /* Continue it. */ }
-        // From here on a crash is noticed at the next launch, which then finishes.
-        let marked = files.write(Data(), to: marker)
-        guard marked == .saved else {
-            if case let .deletionIncomplete(remaining) = block { throw HistoryError.deletionIncomplete(remaining) }
-            // A marker that turned up later would delete what is saved from now on.
-            if marked == .uncertain, !removeMarker() {
-                forget()
-                block = .deletionIncomplete(Set(HistoryRemainder.allCases))
-                notify()
-                throw HistoryError.deletionIncomplete(Set(HistoryRemainder.allCases))
-            }
-            throw HistoryError.deletionNotStarted
+        try mark(marker, with: Data()) {
+            forget()
+            return .deletionIncomplete(Set(HistoryRemainder.allCases))
         }
         epoch.withLock { $0 += 1 }
         defer {
@@ -286,6 +283,22 @@ actor HistoryStore {
         finishDeletion()
         if case let .deletionIncomplete(remaining) = block { throw HistoryError.deletionIncomplete(remaining) }
         if keys != nil || files.exists(tickets) { _ = openArchive() }
+    }
+
+    /// Records the start of a deletion. From then on a crash is noticed at the next
+    /// launch, which finishes it.
+    /// - Parameter uncertain: The state to stay in when nobody knows whether the marker
+    ///   is there. One that turned up later would delete what is saved from now on.
+    private func mark(_ marker: URL, with data: Data, uncertain: () -> Block) throws {
+        let marked = files.write(data, to: marker)
+        guard marked != .saved else { return }
+        if case let .deletionIncomplete(remaining) = block { throw HistoryError.deletionIncomplete(remaining) }
+        if marked == .uncertain, !removeMarker(marker), case let .deletionIncomplete(remaining) = uncertain() {
+            block = .deletionIncomplete(remaining)
+            notify()
+            throw HistoryError.deletionIncomplete(remaining)
+        }
+        throw HistoryError.deletionNotStarted
     }
 
     /// Removes everything the marker stands for, and the marker last. Goes on after a
@@ -303,11 +316,13 @@ actor HistoryStore {
         }
         if !RestoreArchive.deleteFiles(in: tickets, files: files) { remaining.insert(.files) }
         if !deleteSummaries() { remaining.insert(.files) }
-        if remaining.isEmpty, !removeMarker() { remaining.insert(.files) }
+        if remaining.isEmpty, !removeMarker(marker) { remaining.insert(.files) }
         block = remaining.isEmpty ? nil : .deletionIncomplete(remaining)
     }
 
     private func forget() {
+        unfinished = nil
+        deletedTickets.formUnion(archive?.tickets.keys.map { $0 } ?? [])
         deletedRuns.formUnion(document.runs.map(\.id))
         deletedRuns.formUnion(archive?.tickets.values.map(\.runID) ?? [])
         document = Document()
@@ -319,7 +334,8 @@ actor HistoryStore {
     private func deleteSummaries() -> Bool {
         do {
             for name in try files.names(in: folder) ?? []
-            where name == Self.fileName || name.hasPrefix(Self.damagedPrefix) || DurableFiles.isTemporary(name) {
+            where name == Self.fileName || name.hasPrefix(Self.damagedPrefix) || name == Self.scopeName
+                || DurableFiles.isTemporary(name) {
                 try files.remove(folder.appending(path: name))
             }
             try files.sync(folder)
@@ -329,7 +345,7 @@ actor HistoryStore {
         }
     }
 
-    private func removeMarker() -> Bool {
+    private func removeMarker(_ marker: URL) -> Bool {
         do {
             try files.remove(marker)
             try files.sync(folder)
@@ -337,6 +353,118 @@ actor HistoryStore {
         } catch {
             return false
         }
+    }
+
+    // MARK: Deleting a period
+
+    /// Counts what deleting `period` would remove. Changes nothing.
+    func previewDeletion(of period: DeletionPeriod) throws -> HistoryDeletionPreview {
+        load()
+        try requireNoBlock()
+        if let problem, problem != .damaged { throw HistoryError.unavailable(problem) }
+        guard !document.runs.contains(where: { $0.state == .running }) else { throw HistoryError.cleanupRunning }
+        let date = now()
+        let archive = openArchive()
+        // Not being able to look is not the same as nothing there.
+        guard archive.state != .storageFailed else { throw HistoryError.restoreUnavailable(.storageFailed) }
+
+        var scope = HistoryDeletionScope()
+        scope.runs = Set(document.runs.filter { period.contains($0.startedAt, now: date) }.map(\.id))
+        for day in document.days {
+            for sample in [day.first, day.last].compactMap({ $0 }) where period.contains(sample.takenAt, now: date) {
+                scope.measurements.insert(.init(volumeID: day.volumeID, day: day.day, sample: sample))
+            }
+        }
+        let known = Set(document.runs.map(\.id))
+        let tickets = archive.tickets.values.filter { ticket in
+            known.contains(ticket.runID) ? scope.runs.contains(ticket.runID) : period.contains(ticket.createdAt, now: date)
+        }
+        scope.ticketFiles = Set(tickets.map { RestoreArchive.fileName($0.id) })
+        let unreadable = archive.unreadableFiles
+        if period == .all {
+            scope.ticketFiles.formUnion(unreadable)
+            scope.setAside = Set(((try? files.names(in: folder)) ?? [])?.filter { $0.hasPrefix(Self.damagedPrefix) } ?? [])
+            scope.includesKey = keys != nil
+        }
+        let active = tickets.filter { !$0.state.isClosed }.count
+        return HistoryDeletionPreview(period: period, madeAt: date, summaries: scope.runs.count,
+                                      measurements: scope.measurements.count, activeTickets: active,
+                                      closedTickets: tickets.count - active,
+                                      unreadableTickets: period == .all ? unreadable.count : 0,
+                                      keptUnreadableTickets: period == .all ? 0 : unreadable.count, scope: scope)
+    }
+
+    /// Deletes exactly what the preview listed. Everything saved since then stays. Items in
+    /// the Trash are not touched.
+    ///
+    /// Throws the same errors as `deleteAll()`, and `retry()` and the next launch finish
+    /// this deletion as well.
+    /// - Parameter givesUpRestoring: The user's separate consent. Without it a preview with
+    ///   `needsTicketConsent` is refused and nothing is deleted.
+    @discardableResult
+    func delete(_ preview: HistoryDeletionPreview, givesUpRestoring: Bool) throws -> HistoryDeletionResult {
+        guard givesUpRestoring || !preview.needsTicketConsent else { throw HistoryError.ticketConsentRequired }
+        try requireSummaries(currentEpoch)
+        guard !document.runs.contains(where: { $0.state == .running }) else { throw HistoryError.cleanupRunning }
+        guard !preview.isEmpty || preview.scope.includesKey else { return HistoryDeletionResult(summaries: 0, measurements: 0, tickets: 0) }
+        return try carryOut(preview.scope)
+    }
+
+    private func carryOut(_ scope: HistoryDeletionScope) throws -> HistoryDeletionResult {
+        load()
+        do { try claimFolder() } catch HistoryError.deletionIncomplete { /* Continue it. */ }
+        try mark(scopeMarker, with: JSONEncoder().encode(scope)) {
+            unfinished = scope
+            return .deletionIncomplete([.files])
+        }
+        defer { notify() }
+        let result = finish(scope)
+        if case let .deletionIncomplete(remaining) = block { throw HistoryError.deletionIncomplete(remaining) }
+        return result
+    }
+
+    /// Like `finishDeletion()`, for the listed records only.
+    @discardableResult
+    private func finish(_ scope: HistoryDeletionScope) -> HistoryDeletionResult {
+        var updated = document
+        updated.runs.removeAll { scope.runs.contains($0.id) }
+        var measurements = 0
+        updated.days = updated.days.compactMap { day in
+            let samples = [day.first, day.last].compactMap { $0 }
+            let left = samples.filter { !scope.measurements.contains(.init(volumeID: day.volumeID, day: day.day, sample: $0)) }
+            measurements += samples.count - left.count
+            guard let first = left.first else { return nil }
+            return VolumeDay(volumeID: day.volumeID, day: day.day, first: first, last: left.count > 1 ? left[1] : nil)
+        }
+        let summaries = document.runs.count - updated.runs.count
+        // Memory first, as when everything is deleted.
+        deletedRuns.formUnion(scope.runs)
+        deletedTickets.formUnion(scope.ticketFiles.compactMap(TicketFile.id))
+        document = updated
+
+        var remaining: Set<HistoryRemainder> = []
+        // Summaries that cannot be read are not replaced by a list without them.
+        if let problem, problem != .damaged { remaining.insert(.files) } else if (try? save(updated)) == nil { remaining.insert(.files) }
+        for name in scope.setAside where name.hasPrefix(Self.damagedPrefix) && !name.contains("/") {
+            if (try? files.remove(folder.appending(path: name))) == nil { remaining.insert(.files) }
+        }
+        var archive = openArchive()
+        let before = archive.fileCount
+        if !archive.delete(scope.ticketFiles) { remaining.insert(.files) }
+        let tickets = before - archive.fileCount
+        self.archive = archive
+        // A ticket saved since then still needs it.
+        if scope.includesKey, let keys, archive.isEmpty, remaining.isEmpty {
+            do {
+                try files.check(.deleteKey)
+                try keys.delete()
+                self.archive = nil
+            } catch { remaining.insert(.key) }
+        }
+        if remaining.isEmpty, !removeMarker(scopeMarker) { remaining.insert(.files) }
+        block = remaining.isEmpty ? nil : .deletionIncomplete(remaining)
+        unfinished = remaining.isEmpty ? nil : scope
+        return HistoryDeletionResult(summaries: summaries, measurements: measurements, tickets: tickets)
     }
 
     // MARK: Restore tickets
@@ -353,7 +481,9 @@ actor HistoryStore {
 
     func save(_ ticket: RestoreTicket, epoch: Int) throws {
         try require(epoch)
-        guard !deletedRuns.contains(ticket.runID) else { throw HistoryError.deleted }
+        // A ticket saved after the preview outlives its cleanup and can still change.
+        guard !deletedTickets.contains(ticket.id),
+              !deletedRuns.contains(ticket.runID) || openArchive().tickets[ticket.id] != nil else { throw HistoryError.deleted }
         try changeArchive { try $0.save(ticket) }
     }
 
@@ -410,25 +540,43 @@ actor HistoryStore {
             loaded = false
             load()
         }
+        try requireNoBlock()
+        guard lock != nil else { throw HistoryError.unavailable(problem ?? .unreadable) }
+    }
+
+    private func requireNoBlock() throws {
         switch block {
         case .inUse: throw HistoryError.inUse
         case let .deletionIncomplete(remaining): throw HistoryError.deletionIncomplete(remaining)
         case nil: break
         }
-        guard lock != nil else { throw HistoryError.unavailable(problem ?? .unreadable) }
     }
 
     // MARK: File
 
     private var file: URL { folder.appending(path: Self.fileName, directoryHint: .notDirectory) }
     private var marker: URL { folder.appending(path: Self.markerName, directoryHint: .notDirectory) }
+    private var scopeMarker: URL { folder.appending(path: Self.scopeName, directoryHint: .notDirectory) }
     private var tickets: URL { folder.appending(path: "Restore", directoryHint: .isDirectory) }
 
     private func load() {
         guard !loaded else { return }
         loaded = true
+        readFolder()
+        // Before anything is shown. An unreadable scope deletes nothing.
+        guard lock != nil, block == nil, files.isRegularFile(scopeMarker) else { return }
+        guard let data = try? files.read(scopeMarker, limit: 1 << 24) else {
+            lock = nil
+            problem = .unreadable
+            return
+        }
+        if let scope = HistoryDeletionScope.decode(data) { finish(scope) } else { _ = removeMarker(scopeMarker) }
+    }
+
+    private func readFolder() {
         lock = nil
         block = nil
+        unfinished = nil
         problem = nil
         archive = nil
         document = Document()
