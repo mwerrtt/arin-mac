@@ -43,6 +43,11 @@ enum CleanupSkipReason: String, CaseIterable, Hashable, Sendable {
     /// Protected or excluded content appeared inside the folder.
     case containsProtectedContent
 
+    // Restore record
+    /// The record to restore it from could not be saved, so it was not moved. Neither are
+    /// the items after it.
+    case restoreRecordUnavailable
+
     // Permissions
     /// The app may not read or move it: something inside is unreadable, a folder
     /// or its parent is not writable, or sticky-bit owner rules forbid it.
@@ -123,6 +128,9 @@ struct TrashRecord: Identifiable, Hashable, Sendable {
     /// Its state in the Trash, taken right after the move. Nil when it could not be read;
     /// then nobody can tell whether it was changed there, and it is not restored.
     let fingerprint: ItemFingerprint?
+    /// Its saved record. Then it is only restored together with that record, see
+    /// `RestoreSession`.
+    var ticket: RestoreTicket.ID? = nil
     var id: ScanItem.ID { item.id }
 }
 
@@ -192,6 +200,9 @@ struct CleanupResult: Sendable {
     /// Moving to the Trash frees space only once the Trash is emptied, so this is
     /// usually close to zero. It is never mixed with the selected or moved sizes.
     var freeSpaceChange: Int64? = nil
+    /// The restore records are complete, but the history summary could not be updated. It is
+    /// completed at the next launch.
+    var isSummaryBehind = false
 
     /// Dry run: space the entries that passed would free, as an estimate.
     var estimate: ScanReport.Total {
@@ -356,6 +367,8 @@ enum RestoreSkipReason: String, CaseIterable, Hashable, Sendable {
     /// The location was taken and the user chose to skip, or never gave a usable name.
     case conflictSkipped
     case permissionDenied
+    /// Its saved record is gone or could not be updated, so nothing was moved.
+    case recordUnavailable
     /// The restore was stopped before this item was moved.
     case cancelled
 
@@ -365,7 +378,7 @@ enum RestoreSkipReason: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .notInTrash, .identityChanged, .modified, .fingerprintUnavailable: false
         case .originalFolderMissing, .originalFolderChanged, .volumeIdentityUnavailable, .volumeIdentityChanged,
-             .conflictSkipped, .permissionDenied, .cancelled: true
+             .conflictSkipped, .permissionDenied, .recordUnavailable, .cancelled: true
         }
     }
 }

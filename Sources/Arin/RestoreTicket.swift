@@ -93,6 +93,9 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
     /// volume. Further refusals leave it alone; finding the item again or losing the
     /// volume clears it.
     private(set) var accessDeniedSince: Date?
+    /// Saved right before a restore moves the item. While it is set, the item may already
+    /// be back under another name, which would otherwise look like an emptied Trash.
+    private(set) var restoreStartedAt: Date?
 
     /// A new ticket is pending. Save it before the move starts.
     init(id: UUID = UUID(), runID: UUID, itemID: UUID, kind: Kind, identity: FileIdentity,
@@ -119,6 +122,14 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
         return change(to: .inTrash, at: date)
     }
 
+    /// Save it before the item is moved back.
+    /// - Returns: False when the ticket is closed or the item was never seen in the Trash.
+    mutating func startRestore(at date: Date) -> Bool {
+        guard !state.isClosed, trashed != nil else { return false }
+        restoreStartedAt = date
+        return true
+    }
+
     /// Closed tickets never change, and nothing becomes pending again.
     @discardableResult
     mutating func change(to new: State, at date: Date) -> Bool {
@@ -129,7 +140,13 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
         if new == .expiredUnverified, state != .accessDenied { return false }
         state = new
         checkedAt = date
-        if new.isClosed { closedAt = date }
+        if new.isClosed {
+            closedAt = date
+            // Nothing will be restored from it any more, so it needs no access either.
+            folderBookmark = nil
+            trashed?.bookmark = nil
+        }
+        if new.isClosed || new == .inTrash { restoreStartedAt = nil }
         switch new {
         case .accessDenied: accessDeniedSince = accessDeniedSince ?? date
         case .expiredUnverified: break
@@ -160,6 +177,9 @@ enum RestoreEvidence: Hashable, Sendable {
     enum Original: Hashable, Sendable {
         /// The very same item, by identity.
         case sameItem
+        /// In the original folder under another name. Only looked for after a restore that
+        /// was started and never finished.
+        case sameItemRenamed
         /// Another item has taken the place.
         case otherItem
         /// The place is free and the folder exists.
@@ -232,6 +252,10 @@ enum RestoreCheck {
             ticket.change(to: .restored, at: date)
             return .keep(ticket)
         }
+        if original == .sameItemRenamed, ticket.restoreStartedAt != nil {
+            ticket.change(to: .restoredAsCopy, at: date)
+            return .keep(ticket)
+        }
         switch trash {
         case let .found(path, fingerprint):
             // Keep the first fingerprint: it is what later changes are compared with.
@@ -267,7 +291,7 @@ enum RestoreCheck {
         switch original {
         case .folderMissing: return .unavailable(.folderMissing)
         case .accessDenied: return .finder
-        case .sameItem: return .unavailable(.closed)
+        case .sameItem, .sameItemRenamed: return .unavailable(.closed)
         case .free, .otherItem:
             var changed: Bool?
             if let before = ticket.trashed?.fingerprint, let fingerprint { changed = before != fingerprint }

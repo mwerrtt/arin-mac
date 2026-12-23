@@ -41,8 +41,10 @@ final class RestoreSession: Identifiable, Sendable {
     private let control: RestoreControl
     private let task: Task<RestoreResult, Never>
 
-    /// - Parameter scopes: Locations the user gave access to. Held until the restore ends.
-    init(records: [TrashRecord], scopes: [URL] = [], restorer: TrashRestorer = TrashRestorer(),
+    /// - Parameters:
+    ///   - store: Holds the saved records. Without it, items that have one stay in the Trash.
+    ///   - scopes: Locations the user gave access to. Held until the restore ends.
+    init(records: [TrashRecord], store: HistoryStore? = nil, scopes: [URL] = [], restorer: TrashRestorer = TrashRestorer(),
          access: any ScopedAccess = SystemScopedAccess()) {
         let (events, continuation) = AsyncStream<RestoreEvent>.makeStream()
         let control = RestoreControl(continuation: continuation)
@@ -59,6 +61,15 @@ final class RestoreSession: Identifiable, Sendable {
                 granted.forEach(access.stop)
                 ProcessInfo.processInfo.endActivity(activity)
             }
+            let marker = UUID()
+            await store?.restoreBegan(marker)
+            var restorer = restorer
+            if let store {
+                restorer.beforeMove = { record in
+                    guard let ticket = record.ticket else { return true }
+                    return await store.startRestore(ticket)
+                }
+            }
             let folders = FolderAuthorizer(volumes: restorer.volumes, connected: restorer.connected)
             var progress = CleanupProgress(completedItems: 0, totalItems: records.count, processed: .zero,
                                            total: records.reduce(into: .zero) { $0.add($1.item) }, activeItem: nil)
@@ -74,6 +85,7 @@ final class RestoreSession: Identifiable, Sendable {
                     status = await restorer.restore(record, folders: folders, remembered: &remembered,
                                                     confirmFolder: { await control.ask($0) }, decide: { await control.ask($0) })
                 }
+                if let store, let ticket = record.ticket { await store.endRestore(ticket, status) }
                 let outcome = RestoreOutcome(record: record, status: status)
                 outcomes.append(outcome)
                 progress.completedItems += 1
@@ -83,6 +95,7 @@ final class RestoreSession: Identifiable, Sendable {
             }
             let isStopped = outcomes.contains { $0.status == .skipped(.cancelled) }
             let result = RestoreResult(outcomes: outcomes, completion: isStopped ? .stopped : .completed)
+            await store?.restoreEnded(marker)
             await control.finish(result)
             return result
         }

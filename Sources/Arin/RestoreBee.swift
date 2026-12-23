@@ -3,8 +3,11 @@ import SwiftUI
 enum RestorePersonality: String, CaseIterable {
     case guide = "Rehber", cheerful = "Neşeli", concise = "Kısa ve öz"
 
-    func line(_ stage: RestoreDemo.Stage, success: Bool) -> String {
+    /// - Parameter example: Whether it is about the example with its two sessions and pictures.
+    func line(_ stage: RestoreStage, success: Bool, example: Bool = true) -> String {
         switch (self, stage) {
+        case (.guide, .select) where !example: "Aynı adda bir dosya varsa üzerine yazmam, sana sorarım."
+        case (.guide, .conflict) where !example: "Karar vermeden önce yerindeki öğeye de bir bak."
         case (.guide, .select): "İki oturumdan da seçim yapmak için Tüm oturumlar’ı aç."
         case (.guide, .progress): "Arka planda sürdürürsen menü çubuğunda beni bulabilirsin."
         case (.guide, .conflict): "Karar vermeden önce iki örnek görsele de bakabilirsin."
@@ -22,7 +25,7 @@ enum RestorePersonality: String, CaseIterable {
 }
 
 struct RestoreBee: View {
-    let stage: RestoreDemo.Stage
+    let stage: RestoreStage
     let personality: RestorePersonality
     let success: Bool
     let offline: Bool

@@ -91,6 +91,8 @@ struct CleanupRunner: Sendable {
 /// - Resume continues; each remaining entry is checked again right before its move.
 /// - Stop lets the current entry finish and marks the rest `cancelled`.
 /// - A failed move is reported as `failed`; nothing is ever deleted.
+/// - With a journal, nothing is moved without a saved record to restore it from. The app
+///   must always pass one; only `--trash-probe`, which restores at once, goes without.
 final class CleanupSession: Identifiable, Sendable {
     let id = UUID()
     let plan: CleanupPlan
@@ -102,7 +104,8 @@ final class CleanupSession: Identifiable, Sendable {
     init(plan: CleanupPlan, request: ScanRequest, mode: CleanupMode,
          apps: any RunningApplications = WorkspaceApplications(),
          trash: any TrashService = SystemTrash(),
-         volumes: any VolumeIdentifying = SystemVolumeIdentity()) {
+         volumes: any VolumeIdentifying = SystemVolumeIdentity(),
+         journal: CleanupJournal? = nil) {
         let (events, continuation) = AsyncStream<CleanupEvent>.makeStream()
         let control = CleanupControl(continuation: continuation)
         self.plan = plan
@@ -121,17 +124,25 @@ final class CleanupSession: Identifiable, Sendable {
                                            processed: .zero, total: plan.estimate, activeItem: nil)
             var outcomes: [CleanupOutcome] = []
             var stopped = false
+            // A dry run leaves no trace.
+            let journal = mode == .moveToTrash ? journal : nil
+            var canRecord = await journal?.begin(plan.entries) ?? true
 
             for entry in plan.entries {
-                if !stopped, await !control.waitIfPaused() { stopped = true }
+                if canRecord, !stopped, await !control.waitIfPaused() { stopped = true }
                 let status: CleanupOutcome.Status
                 if stopped {
                     status = .skipped(.cancelled)
+                } else if !canRecord {
+                    status = .skipped(.restoreRecordUnavailable)
                 } else {
                     progress.activeItem = entry.item
                     continuation.yield(.itemStarted(progress))
-                    status = await Self.perform(entry, mode: mode, validator: validator, folders: folders, trash: trash)
+                    status = await Self.perform(entry, mode: mode, validator: validator, folders: folders, trash: trash,
+                                                journal: journal)
+                    canRecord = await journal?.canContinue ?? true
                 }
+                await journal?.record(status, for: entry.item)
                 let outcome = CleanupOutcome(item: entry.item, status: status)
                 outcomes.append(outcome)
                 progress.completedItems += 1
@@ -141,9 +152,12 @@ final class CleanupSession: Identifiable, Sendable {
             }
 
             let after = mode == .moveToTrash ? FreeSpace.measure(plan.entries.map(\.item)) : nil
+            let change = FreeSpace.change(from: before, to: after)
+            let isPartial = stopped || !canRecord
+            await journal?.finish(stopped: isPartial, freeSpaceChange: change)
             let result = CleanupResult(planID: plan.id, mode: mode, outcomes: outcomes,
-                                       completion: stopped ? .stopped : .completed,
-                                       freeSpaceChange: FreeSpace.change(from: before, to: after))
+                                       completion: isPartial ? .stopped : .completed, freeSpaceChange: change,
+                                       isSummaryBehind: await journal?.isSummaryBehind ?? false)
             await control.finish(result)
             return result
         }
@@ -161,11 +175,22 @@ final class CleanupSession: Identifiable, Sendable {
     func stop() async { await control.stop() }
 
     private static func perform(_ entry: CleanupEntry, mode: CleanupMode, validator: CleanupValidator,
-                                folders: FolderAuthorizer, trash: any TrashService) async -> CleanupOutcome.Status {
+                                folders: FolderAuthorizer, trash: any TrashService,
+                                journal: CleanupJournal?) async -> CleanupOutcome.Status {
+        // No record for an item that would not be moved anyway.
+        if journal != nil, let reason = validator.check(entry.item, expected: entry.fingerprint).reason {
+            return .skipped(reason)
+        }
         // Before the final check, so that nothing comes between that check and the move. If
         // the folder is replaced in between, a restore finds another folder and asks.
         let folder = await folders.place(of: entry.item.location.deletingLastPathComponent())
+        if let journal, let folder, await !journal.willMove(entry.item, from: folder) {
+            return .skipped(.restoreRecordUnavailable)
+        }
+        // Complete again: writing the record took time. Against the plan, not the check above,
+        // or a change between the two would pass.
         if let reason = validator.check(entry.item, expected: entry.fingerprint).reason {
+            await journal?.wasNotMoved(entry.item)
             return .skipped(reason)
         }
         // Without it, a restore could not tell the folder from another one at its place.
@@ -176,11 +201,14 @@ final class CleanupSession: Identifiable, Sendable {
         case .moveToTrash:
             do {
                 let trashed = try trash.moveToTrash(entry.item.location)
-                return .movedToTrash(TrashRecord(item: entry.item, original: entry.item.location,
-                                                 trashed: trashed, movedAt: Date(), folder: folder,
-                                                 fingerprint: try? ItemFingerprint.ofTrashed(trashed).get()))
+                var record = TrashRecord(item: entry.item, original: entry.item.location,
+                                         trashed: trashed, movedAt: Date(), folder: folder,
+                                         fingerprint: try? ItemFingerprint.ofTrashed(trashed).get())
+                record.ticket = await journal?.didMove(record)
+                return .movedToTrash(record)
             } catch {
                 // Never fall back to deleting: the item stays where it is.
+                await journal?.moveFailed(entry.item)
                 return .failed(CleanupFailure(error))
             }
         }

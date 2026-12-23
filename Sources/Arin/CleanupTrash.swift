@@ -162,6 +162,9 @@ enum FreeSpace {
 struct TrashRestorer: Sendable {
     var volumes: any VolumeIdentifying = SystemVolumeIdentity()
     var connected: @Sendable () -> [MountedVolume] = { MountedVolume.connected() }
+    /// Called before every attempt; false refuses it. An item with a saved record needs a
+    /// `RestoreSession`, which updates that record.
+    var beforeMove: @Sendable (TrashRecord) async -> Bool = { $0.ticket == nil }
 
     /// - Parameters:
     ///   - confirmFolder: Asked when the original folder was recreated, once per item, also
@@ -290,6 +293,8 @@ struct TrashRestorer: Sendable {
     /// may have taken minutes: what was true before it proves nothing now.
     private func move(_ record: TrashRecord, to target: Target, as names: some Sequence<String>,
                       folders: FolderAuthorizer) async -> Attempt {
+        // Saving takes a moment, so it comes before the checks.
+        guard await beforeMove(record) else { return .refused(.skipped(.recordUnavailable)) }
         if let problem = itemProblem(record) { return .refused(problem) }
         let now = await folders.compare(record.folder.location, with: record.folder)
         guard now.canBeAccepted else { return .refused(Self.status(for: now)) }

@@ -240,6 +240,16 @@ struct HistoryRecovery: Hashable, Sendable {
 
 Kurtarma ikinci kez çalışırsa aynı sonucu verir. Kurtarma sırasında çökme de güvenlidir.
 
+### 6.3 Uygulanan hali
+
+- `CleanupJournal`, 5. bölümdeki akışı `CleanupSession` için yürütür. Gerçek temizlik onsuz başlatılmamalıdır; yalnız taşıdığını hemen geri alan `--trash-probe` onu kullanmaz.
+- `RestoreReconciler` açık kayıtları disklerle karşılaştırır, `HistoryStore.settle()` sonucu tek seferde işler. Geri alma veya o kaydın temizliği sürerken kayda dokunmaz.
+- Çöp Sepeti'nin yeri bilinmiyorsa kullanıcının gerçek ana klasöründen veya diskin `.Trashes` klasöründen bulunur. Tahmin edilen yer yoksa sonuç "boş" değil `accessDenied` olur.
+- Kaydı olan bir öğe yalnız kaydıyla birlikte geri alınır (`RestoreSession(records:store:)`). Kayıt güncellenemezse `recordUnavailable` döner ve öğe Çöp Sepeti'nde kalır.
+- Çökmeden sonra bulunan öğenin parmak izi o anda alınır. Çökme ile açılış arasında Çöp Sepeti'nde yapılan bir değişiklik bu yüzden fark edilmez.
+- Oturumun bittiği yazılamazsa sonraki denetimde yeniden denenir; oturum o arada "sürüyor" sayılıp geçmişi silmeyi engellemez.
+- **Henüz yok:** yer imleri. İzin değişikliği gerektirdiği için 4. PR'dadır; o zamana kadar klasör ve Çöp Sepeti erişimi her açılışta yeniden gerekebilir.
+
 ## 7. Kalıcı klasör erişimi
 
 ### 7.1 Kapsam
@@ -508,3 +518,12 @@ Oturum sürerken: "Temizlik sürüyor, ama geçmiş özeti güncellenemedi. Sonr
 5. **Arayüz:** depo durumları, "Klasörü yeniden seç", klasör onayı, "Kayıtları sıfırla" (SwiftUI ekibi).
 
 Gerçek taşıma, 1–4 tamamlanıp test hesabında doğrulanmadan yayımlanan sürümde açılmaz.
+
+## Geri Alma Merkezi
+
+- `RestoreModel` listeyi `RestoreReconciler.listings()` ile alır ve geri almayı `RestoreSession` ile yürütür. Uygulama açık olduğu sürece yaşar; pencere kapansa da işlem sürer ve menü çubuğunda görünür.
+- Denetim uygulama açılırken, pencere açılınca, disk veya kayıtlar değişince ve bir öğe yeniden denenmeden önce çalışır.
+- **Gerçek geri alma tek bir anahtarla kapalıdır:** `RestoreModel.movesRealItems`. Test hesabındaki doğrulamalar bitmeden açılmaz.
+- Motorun her sonucu `RestorePresentation.swift` içinde ayrı bir metne sahiptir; yeni bir sonuç metin yazılmadan derlenmez.
+- Klasör yeniden seçildiğinde yalnız özgün klasör kabul edilir. Yeniden oluşturulmuş klasör her öğe için ayrıca sorulur.
+- İşlem sürerken çıkılırsa kullanıcıya sorulur. "Durdur ve çık", taşınmakta olan öğe ve kaydı tamamlanana kadar bekler.
