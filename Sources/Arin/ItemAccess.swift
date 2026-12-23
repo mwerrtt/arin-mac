@@ -16,6 +16,10 @@ struct ItemTarget: Hashable, Sendable {
         id = item.id
         volume = item.volume
     }
+
+    /// The item's number on its disk. The other part of `id`, the device number, changes
+    /// when the disk is connected again; which disk it is, `volume` tells.
+    fileprivate var inode: UInt64? { id.rawValue.split(separator: ":").last.flatMap { UInt64($0) } }
 }
 
 /// Starts and stops the sandbox access of a location the user chose.
@@ -108,7 +112,8 @@ final class ItemAccess: Sendable {
         case .failure(.failed): return .unreadable
         }
         if let problem = volumeProblem(target, at: target.location, volumes) { return problem }
-        guard entry.id == target.id, !entry.isSymbolicLink else { return .changed }
+        // Only after the disk was verified: on another one the same number means nothing.
+        guard entry.inode == target.inode, !entry.isSymbolicLink else { return .changed }
         if purpose == .preview, entry.flags & UInt32(SF_DATALESS) != 0 { return .notDownloaded }
         return nil
     }
