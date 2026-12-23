@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Checks a scanned item against the disk and the current rules, right before it
@@ -20,12 +19,16 @@ struct CleanupValidator: Sendable {
     var volumes: any VolumeIdentifying = SystemVolumeIdentity()
     let rules: ScanRules
     private let roots: [String]
+    private let apps: any RunningApplications
 
-    /// - Parameter request: The scan's request with the user's *current* protection
-    ///   list, so locations protected after the scan are honoured.
-    init(request: ScanRequest) {
+    /// - Parameters:
+    ///   - request: The scan's request with the user's *current* protection list,
+    ///     so locations protected after the scan are honoured.
+    ///   - apps: Running apps; an item whose owner app is open is left alone.
+    init(request: ScanRequest, apps: any RunningApplications = WorkspaceApplications()) {
         rules = ScanRules(request: request)
         roots = (request.roots + request.projects).map(ScanRules.path)
+        self.apps = apps
     }
 
     /// Nil when the item may be cleaned, otherwise why not.
@@ -33,9 +36,11 @@ struct CleanupValidator: Sendable {
         check(item).reason
     }
 
-    /// - Parameter expected: The fingerprint taken when the plan was made. When
-    ///   given, any difference skips the item as `modified`.
-    func check(_ item: ScanItem, expected: CleanupFingerprint? = nil) -> Check {
+    /// - Parameter expected: The fingerprint to match, such as the one taken when the
+    ///   plan was made. Defaults to the scan's fingerprint. Any difference skips the
+    ///   item as `modified`.
+    func check(_ item: ScanItem, expected: ItemFingerprint? = nil) -> Check {
+        let expected = expected ?? item.fingerprint
         let url = item.location.standardizedFileURL
 
         // Identity: the same file, at the same path, still there.
@@ -72,6 +77,11 @@ struct CleanupValidator: Sendable {
                   match.category == item.category else { return .skipped(.noLongerCandidate) }
         }
 
+        // The owner app must be closed, so it is not writing into the item.
+        if CleanupOwners.bundleIdentifiers(for: item).contains(where: apps.isRunning) {
+            return .skipped(.ownerAppRunning)
+        }
+
         // Content: everything inside must be readable and unchanged since the scan.
         // Protected content inside a folder is reported first, as the more useful reason.
         let content: Content
@@ -81,9 +91,10 @@ struct CleanupValidator: Sendable {
         }
         guard content.logical == item.logicalSize else { return .skipped(.modified) }
         guard let modified = item.modified, entry.modified == modified else { return .skipped(.modified) }
-        if let expected, expected != content.fingerprint { return .skipped(.modified) }
-
+        // Locks and permissions also change ctime, so they are checked before the
+        // fingerprint, which would only say "modified".
         if let problem = permissionProblem(entry) { return .skipped(problem) }
+        if let expected, expected != content.fingerprint { return .skipped(.modified) }
         // Measuring a large folder takes a while: the disk may have been swapped since.
         if let problem = volumeProblem(item, at: url) { return .skipped(problem) }
         return .passed(content.fingerprint)
@@ -105,7 +116,7 @@ struct CleanupValidator: Sendable {
 
     private struct Content {
         let logical: Int64
-        let fingerprint: CleanupFingerprint
+        let fingerprint: ItemFingerprint
     }
 
     private enum Measurement {
@@ -118,7 +129,8 @@ struct CleanupValidator: Sendable {
     /// fails the check: a folder that cannot be fully seen cannot be verified.
     private func measure(_ top: ScanEntry) -> Measurement {
         var logical: Int64 = 0
-        var records = [Self.record(top, path: "")]
+        var fingerprint = FingerprintBuilder()
+        fingerprint.add(top, path: "")
         var stack = [(entry: top, path: "")]
         var visited = Set<ScanItem.ID>()
         var links = Set<ScanItem.ID>()
@@ -143,7 +155,7 @@ struct CleanupValidator: Sendable {
                 case .failure(.denied): return .failed(.permissionDenied)
                 case .failure(.failed): return .failed(.readFailed)
                 }
-                records.append(Self.record(entry, path: path))
+                fingerprint.add(entry, path: path)
                 guard entry.device == top.device, !entry.isSymbolicLink else { continue }
                 if rules.isExcluded(url) { return .failed(.containsProtectedContent) }
                 if entry.isDirectory {
@@ -157,13 +169,7 @@ struct CleanupValidator: Sendable {
             }
         }
 
-        let digest = SHA256.hash(data: Data(records.sorted().joined(separator: "\n").utf8))
-        return .measured(Content(logical: logical,
-                                 fingerprint: CleanupFingerprint(digest: digest.map { String(format: "%02x", $0) }.joined())))
-    }
-
-    private static func record(_ entry: ScanEntry, path: String) -> String {
-        "\(path)\t\(entry.mode)\t\(entry.id)\t\(entry.logicalSize)\t\(entry.modifiedStamp)\t\(entry.changedStamp)"
+        return .measured(Content(logical: logical, fingerprint: fingerprint.finish()))
     }
 
     private static func reason(for error: Error) -> CleanupSkipReason {

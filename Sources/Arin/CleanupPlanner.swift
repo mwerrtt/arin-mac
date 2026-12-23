@@ -1,15 +1,17 @@
 import Foundation
 
 /// Turns the user's selection into a cleanup plan. Every selected item is checked
-/// again on disk; anything that changed since the scan is left out with a reason.
+/// again on disk, against its scan fingerprint; anything that changed since the
+/// scan is left out with a reason.
 struct CleanupPlanner: Sendable {
     /// The scan's request with the user's current protection list.
     let request: ScanRequest
     var volumes: any VolumeIdentifying = SystemVolumeIdentity()
+    var apps: any RunningApplications = WorkspaceApplications()
 
     func plan(_ report: ScanReport, selection: Set<ScanItem.ID>) async throws -> CleanupPlan {
         guard report.completion == .completed else { throw CleanupError.incompleteScan(report.completion) }
-        var validator = CleanupValidator(request: request)
+        var validator = CleanupValidator(request: request, apps: apps)
         validator.volumes = volumes
         let selectable = Set(ScanReport.countable(report.items).map(\.id))
         var skipped: [CleanupSkip] = []
@@ -34,6 +36,8 @@ struct CleanupPlanner: Sendable {
         }
         let paths = candidates.map { ScanRules.path($0.location) }
         var entries: [CleanupEntry] = []
+        let access = CleanupAccess.start(request)
+        defer { CleanupAccess.stop(access) }
         for (index, item) in candidates.enumerated() {
             let path = paths[index]
             let covered = paths.indices.contains { other in
@@ -44,7 +48,7 @@ struct CleanupPlanner: Sendable {
                 continue
             }
             try Task.checkCancellation()
-            switch CleanupAccess.with(request, { validator.check(item) }) {
+            switch validator.check(item) {
             case let .passed(fingerprint):
                 entries.append(CleanupEntry(item: item, fingerprint: fingerprint))
             case let .skipped(reason):
@@ -58,43 +62,192 @@ struct CleanupPlanner: Sendable {
     }
 }
 
-/// Carries out a plan. Every entry is checked once more right before its action,
-/// against the fingerprint taken for the plan. Only `dryRun` exists in this
-/// release: nothing is moved or deleted.
+/// Runs a plan to the end without controls. Kept for the dry run screens.
 struct CleanupRunner: Sendable {
     let request: ScanRequest
     var volumes: any VolumeIdentifying = SystemVolumeIdentity()
+    var apps: any RunningApplications = WorkspaceApplications()
+    var trash: any TrashService = SystemTrash()
 
     func run(_ plan: CleanupPlan, mode: CleanupMode = .dryRun) async -> CleanupResult {
-        var validator = CleanupValidator(request: request)
-        validator.volumes = volumes
-        var outcomes: [CleanupOutcome] = []
-        for entry in plan.entries {
-            guard !Task.isCancelled else {
-                outcomes.append(CleanupOutcome(item: entry.item, status: .skipped(.cancelled)))
-                continue
-            }
-            if let reason = CleanupAccess.with(request, {
-                validator.check(entry.item, expected: entry.fingerprint).reason
-            }) {
-                outcomes.append(CleanupOutcome(item: entry.item, status: .skipped(reason)))
-                continue
-            }
-            switch mode {
-            case .dryRun:
-                outcomes.append(CleanupOutcome(item: entry.item, status: .wouldMoveToTrash))
-            }
-            await Task.yield()
+        if Task.isCancelled {
+            return CleanupResult(planID: plan.id, mode: mode,
+                                 outcomes: plan.entries.map { CleanupOutcome(item: $0.item, status: .skipped(.cancelled)) },
+                                 completion: .stopped)
         }
-        return CleanupResult(planID: plan.id, mode: mode, outcomes: outcomes)
+        let session = CleanupSession(plan: plan, request: request, mode: mode, apps: apps, trash: trash, volumes: volumes)
+        return await withTaskCancellationHandler {
+            await session.result
+        } onCancel: {
+            Task { await session.stop() }
+        }
     }
 }
 
-/// Holds security-scoped access to the scanned locations while a check runs.
+/// One cleanup run with progress, pause and stop. Every entry is checked once
+/// more right before it is moved, against the plan's fingerprint.
+///
+/// - Pause lets the current entry finish and waits before the next one.
+/// - Resume continues; each remaining entry is checked again right before its move.
+/// - Stop lets the current entry finish and marks the rest `cancelled`.
+/// - A failed move is reported as `failed`; nothing is ever deleted.
+final class CleanupSession: Identifiable, Sendable {
+    let id = UUID()
+    let plan: CleanupPlan
+    let mode: CleanupMode
+    let events: AsyncStream<CleanupEvent>
+    private let control: CleanupControl
+    private let task: Task<CleanupResult, Never>
+
+    init(plan: CleanupPlan, request: ScanRequest, mode: CleanupMode,
+         apps: any RunningApplications = WorkspaceApplications(),
+         trash: any TrashService = SystemTrash(),
+         volumes: any VolumeIdentifying = SystemVolumeIdentity()) {
+        let (events, continuation) = AsyncStream<CleanupEvent>.makeStream()
+        let control = CleanupControl(continuation: continuation)
+        self.plan = plan
+        self.mode = mode
+        self.events = events
+        self.control = control
+        var checks = CleanupValidator(request: request, apps: apps)
+        checks.volumes = volumes
+        let validator = checks
+        task = Task.detached(priority: .utility) {
+            let access = CleanupAccess.start(request)
+            defer { CleanupAccess.stop(access) }
+            let before = mode == .moveToTrash ? FreeSpace.measure(plan.entries.map(\.item)) : nil
+            var progress = CleanupProgress(completedItems: 0, totalItems: plan.entries.count,
+                                           processed: .zero, total: plan.estimate, activeItem: nil)
+            var outcomes: [CleanupOutcome] = []
+            var stopped = false
+
+            for entry in plan.entries {
+                if !stopped, await !control.waitIfPaused() { stopped = true }
+                let status: CleanupOutcome.Status
+                if stopped {
+                    status = .skipped(.cancelled)
+                } else {
+                    progress.activeItem = entry.item
+                    continuation.yield(.itemStarted(progress))
+                    status = Self.perform(entry, mode: mode, validator: validator, trash: trash)
+                }
+                let outcome = CleanupOutcome(item: entry.item, status: status)
+                outcomes.append(outcome)
+                progress.completedItems += 1
+                progress.processed.add(entry.item)
+                progress.activeItem = nil
+                continuation.yield(.itemFinished(outcome, progress))
+            }
+
+            let after = mode == .moveToTrash ? FreeSpace.measure(plan.entries.map(\.item)) : nil
+            let result = CleanupResult(planID: plan.id, mode: mode, outcomes: outcomes,
+                                       completion: stopped ? .stopped : .completed,
+                                       freeSpaceChange: FreeSpace.change(from: before, to: after))
+            await control.finish(result)
+            return result
+        }
+    }
+
+    deinit { task.cancel() }
+
+    var result: CleanupResult {
+        get async { await task.value }
+    }
+
+    func pause() async { await control.pause() }
+    func resume() async { await control.resume() }
+    /// Works while paused, too.
+    func stop() async { await control.stop() }
+
+    private static func perform(_ entry: CleanupEntry, mode: CleanupMode, validator: CleanupValidator,
+                                trash: any TrashService) -> CleanupOutcome.Status {
+        if let reason = validator.check(entry.item, expected: entry.fingerprint).reason {
+            return .skipped(reason)
+        }
+        switch mode {
+        case .dryRun:
+            return .wouldMoveToTrash
+        case .moveToTrash:
+            do {
+                let trashed = try trash.moveToTrash(entry.item.location)
+                return .movedToTrash(TrashRecord(item: entry.item, original: entry.item.location,
+                                                 trashed: trashed, movedAt: Date()))
+            } catch {
+                // Never fall back to deleting: the item stays where it is.
+                return .failed(CleanupFailure(error))
+            }
+        }
+    }
+}
+
+/// Pause and stop state of one cleanup session.
+actor CleanupControl {
+    private let continuation: AsyncStream<CleanupEvent>.Continuation
+    private var paused = false
+    private var stopping = false
+    private var finished = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(continuation: AsyncStream<CleanupEvent>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func pause() {
+        guard !finished, !stopping, !paused else { return }
+        paused = true
+        continuation.yield(.paused)
+    }
+
+    func resume() {
+        guard !finished, !stopping, paused else { return }
+        paused = false
+        continuation.yield(.resumed)
+        wake()
+    }
+
+    func stop() {
+        guard !finished, !stopping else { return }
+        stopping = true
+        paused = false
+        continuation.yield(.stopping)
+        wake()
+    }
+
+    /// Waits while paused. False once the session is stopping or its task is cancelled.
+    func waitIfPaused() async -> Bool {
+        while paused, !stopping, !Task.isCancelled {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { waiters.append($0) }
+            } onCancel: {
+                Task { await self.stop() }
+            }
+        }
+        if Task.isCancelled { stop() }
+        return !stopping
+    }
+
+    func finish(_ result: CleanupResult) {
+        guard !finished else { return }
+        finished = true
+        continuation.yield(.finished(result))
+        continuation.finish()
+        wake()
+    }
+
+    private func wake() {
+        let waiting = waiters
+        waiters.removeAll()
+        waiting.forEach { $0.resume() }
+    }
+}
+
+/// Holds security-scoped access to the scanned locations while cleanup runs.
 enum CleanupAccess {
-    static func with<T>(_ request: ScanRequest, _ body: () -> T) -> T {
-        let granted = (request.roots + request.projects).filter { $0.startAccessingSecurityScopedResource() }
-        defer { granted.forEach { $0.stopAccessingSecurityScopedResource() } }
-        return body()
+    static func start(_ request: ScanRequest) -> [URL] {
+        (request.roots + request.projects).filter { $0.startAccessingSecurityScopedResource() }
+    }
+
+    static func stop(_ granted: [URL]) {
+        granted.forEach { $0.stopAccessingSecurityScopedResource() }
     }
 }
