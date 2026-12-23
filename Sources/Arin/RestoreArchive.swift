@@ -35,6 +35,7 @@ struct RestoreArchive {
     }
 
     var unopenedCount: Int { unopened.count + newer.count }
+    var fileCount: Int { tickets.count + unopenedCount + damaged }
 
     var state: RestoreStoreState {
         if let obstacle { return obstacle }
@@ -45,6 +46,7 @@ struct RestoreArchive {
 
     // MARK: Reading
 
+    private static let asidePrefix = "damaged/"
     private var aside: URL { folder.appending(path: "damaged", directoryHint: .isDirectory) }
 
     private func file(_ id: UUID) -> URL {
@@ -118,9 +120,11 @@ struct RestoreArchive {
 
     private mutating func countDamaged() {
         let names = (try? files.names(in: aside)) ?? nil
-        damaged = (names ?? []).filter {
-            TicketFile.isSetAside($0) && files.isRegularFile(aside.appending(path: $0))
-        }.count
+        damaged = (names ?? []).filter(isSetAsideFile).count
+    }
+
+    private func isSetAsideFile(_ name: String) -> Bool {
+        TicketFile.isSetAside(name) && files.isRegularFile(aside.appending(path: name))
     }
 
     // MARK: Writing
@@ -200,6 +204,47 @@ struct RestoreArchive {
     }
 
     // MARK: Deleting
+
+    /// File names of the tickets that cannot be opened, relative to the folder.
+    var unreadableFiles: Set<String> {
+        let names = (try? files.names(in: aside)) ?? nil
+        return Set(unopened.union(newer).map(Self.fileName))
+            .union((names ?? []).filter(isSetAsideFile).map { Self.asidePrefix + $0 })
+    }
+
+    static func fileName(_ id: UUID) -> String { id.uuidString + TicketFile.suffix }
+
+    /// Deletes just these files, whether they can be opened or not.
+    /// - Returns: False unless they are gone for certain.
+    mutating func delete(_ names: Set<String>) -> Bool {
+        var succeeded = true
+        for name in names {
+            let isAside = name.hasPrefix(Self.asidePrefix)
+            let plain = isAside ? String(name.dropFirst(Self.asidePrefix.count)) : name
+            // The names come from a file: never leave the folder because of it.
+            guard isAside ? TicketFile.isSetAside(plain) : TicketFile.id(plain) != nil else { continue }
+            let url = (isAside ? aside : folder).appending(path: plain, directoryHint: .notDirectory)
+            guard files.isRegularFile(url) || !files.exists(url) else { continue }
+            do { try files.remove(url) } catch {
+                succeeded = false
+                continue
+            }
+            if !isAside, let id = TicketFile.id(plain) {
+                tickets[id] = nil
+                uncertain.remove(id)
+                unopened.remove(id)
+                newer.remove(id)
+            }
+        }
+        for place in [aside, folder] where files.exists(place) {
+            if (try? files.sync(place)) == nil { succeeded = false }
+        }
+        countDamaged()
+        return succeeded
+    }
+
+    /// No ticket file of any kind is left.
+    var isEmpty: Bool { tickets.isEmpty && unopened.isEmpty && newer.isEmpty && damaged == 0 && obstacle != .storageFailed }
 
     /// Deletes every ticket, damaged and unopened ones included, but nothing that Arın did
     /// not write. The folder stays.
