@@ -64,6 +64,11 @@ final class CleanupPresentation: ObservableObject {
     @Published var conflict: CleanupDemo.Conflict?
     @Published var stopped = false
 
+    var simulatedMoves: [ScanItem] { demo.completed.filter { $0.category != .developer } }
+    var simulatedSkips: [ScanItem] { demo.completed.filter { $0.category == .developer } }
+    var shielding: Bool {
+        demo.items.indices.contains(demo.completed.count) && demo.items[demo.completed.count].category == .developer
+    }
     var entries: [ScanItem] { plan?.entries.map(\.item) ?? demo.items }
     var estimatedBytes: Int64 {
         plan?.estimate.allocatedSize ?? demo.items.reduce(0) { $0 + $1.allocatedSize }
