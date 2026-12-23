@@ -359,6 +359,49 @@ final class HistoryStoreTests: XCTestCase {
         try await open().deleteAll()
     }
 
+    /// G93. The summary is already gone when another file cannot be deleted. The next
+    /// measurement must not write the old history back from memory.
+    func testHistoryStaysDeletedWhenDeletingStopsHalfway() async throws {
+        let store = open()
+        let old = try await store.begin([item("a.dmg", 10)], volumes: ["V"])
+        try await store.finish(old.id)
+        try await store.add(sample(100), on: "V")
+        let locked = try lockedFileAfterSummary()
+        defer { chflags(locked.path(percentEncoded: false), 0) }
+
+        do {
+            try await store.deleteAll()
+            XCTFail("Silme eksik kaldığını bildirmeliydi")
+        } catch {}
+        let inMemory = await store.runs()
+        XCTAssertEqual(inMemory, [], "Silinen geçmiş bellekte kaldı")
+        clock.advance(HistoryStore.sampleInterval)
+        _ = try? await store.add(sample(70), on: "V")
+        if let saved = try? String(contentsOf: file, encoding: .utf8) {
+            XCTAssertFalse(saved.contains(old.id.uuidString), "Silinen geçmiş diske geri yazıldı")
+        }
+        XCTAssertEqual(chflags(locked.path(percentEncoded: false), 0), 0)
+        let reopened = await open().runs()
+        XCTAssertEqual(reopened, [], "Silinen geçmiş yeniden açılınca geri geldi")
+    }
+
+    /// A damaged summary that cannot be deleted and that the folder lists after the
+    /// real one. The order depends on the name, so names are tried until it fits.
+    private func lockedFileAfterSummary() throws -> URL {
+        for _ in 0..<200 {
+            let url = folder.appending(path: "summary.corrupt-\(UUID().uuidString).json")
+            try Data("x".utf8).write(to: url)
+            let listed = try names()
+            if let summary = listed.firstIndex(of: "summary.json"),
+               let aside = listed.firstIndex(of: url.lastPathComponent), summary < aside {
+                XCTAssertEqual(chflags(url.path(percentEncoded: false), UInt32(UF_IMMUTABLE)), 0)
+                return url
+            }
+            try FileManager.default.removeItem(at: url)
+        }
+        throw XCTSkip("Klasör sırası uygun bir ad vermedi")
+    }
+
     // MARK: Concurrency
 
     func testParallelWritesAreAllKept() async throws {

@@ -1,7 +1,10 @@
 import Foundation
+import os
 
-/// Saves cleanup summaries and daily free-space measurements as one JSON file.
-/// Every change is written atomically before it becomes visible, except for
+/// Saves cleanup summaries and daily free-space measurements as one JSON file, and
+/// restore tickets as encrypted files next to it. One actor owns both, because they are
+/// locked and deleted together.
+/// Every change is written permanently before it becomes visible, except for
 /// repeated measurements, which reach the disk at most every 15 minutes.
 actor HistoryStore {
     static let shared = HistoryStore(folder: .applicationSupportDirectory
@@ -18,27 +21,48 @@ actor HistoryStore {
 
     private static let fileName = "summary.json"
     private static let damagedPrefix = "summary.corrupt-"
+    /// Present while the history is being deleted.
+    private static let markerName = "deleting"
     static let sampleInterval: TimeInterval = 15 * 60
 
     private let folder: URL
     private let retentionDays: @Sendable () -> Int
     private let now: @Sendable () -> Date
     private let timeZone: @Sendable () -> TimeZone
+    private let keys: (any RestoreKeyProvider)?
+    private let files: DurableFiles
+
+    /// Changes when a deletion starts and again when it ends. A write takes the number
+    /// along when it is called and is refused if it is another one when its turn comes.
+    private let epoch = OSAllocatedUnfairLock(initialState: 0)
+
+    private enum Block: Equatable { case inUse, deletionIncomplete(Set<HistoryRemainder>) }
 
     private var loaded = false
+    /// Nil while there is no folder, or when the folder belongs to another Arın.
+    private var lock: FolderLock?
+    private var block: Block?
     private var document = Document()
     private var problem: HistoryIssue?
+    /// Read on first use, so that measuring never asks for the key.
+    private var archive: RestoreArchive?
+    /// Cleanups deleted since launch. One of them may still be reporting.
+    private var deletedRuns: Set<HistoryRun.ID> = []
     private var samplesSavedAt = Date.distantPast
     private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     init(folder: URL,
          retentionDays: @escaping @Sendable () -> Int = { HistoryRetention.days() },
          now: @escaping @Sendable () -> Date = { Date() },
-         timeZone: @escaping @Sendable () -> TimeZone = { .autoupdatingCurrent }) {
+         timeZone: @escaping @Sendable () -> TimeZone = { .autoupdatingCurrent },
+         keys: (any RestoreKeyProvider)? = nil,
+         files: DurableFiles = DurableFiles()) {
         self.folder = folder
         self.retentionDays = retentionDays
         self.now = now
         self.timeZone = timeZone
+        self.keys = keys
+        self.files = files
     }
 
     // MARK: Reading
@@ -67,9 +91,48 @@ actor HistoryStore {
             .sorted { $0.day < $1.day }
     }
 
+    /// Problem with the summaries. `status()` tells more; a history that is in use or not
+    /// completely deleted is only `unreadable` here.
     func issue() -> HistoryIssue? {
         load()
-        return problem
+        return problem ?? (block == nil ? nil : .unreadable)
+    }
+
+    /// State of the summaries and the restore tickets. The first call reads the tickets
+    /// and asks for their key.
+    func status() -> HistoryStoreStatus {
+        load()
+        let state: RestoreStoreState
+        var remaining: Set<HistoryRemainder> = []
+        switch block {
+        case .inUse: state = .inUse
+        case let .deletionIncomplete(left): (state, remaining) = (.deletionIncomplete, left)
+        // The folder cannot even be opened.
+        case nil where problem == .unreadable && lock == nil: state = .storageFailed
+        case nil: state = openArchive().state
+        }
+        return HistoryStoreStatus(state: state, summaries: problem, remaining: remaining,
+                                  damagedTickets: archive?.damaged ?? 0, unopenedTickets: archive?.unopenedCount ?? 0,
+                                  isExcludedFromBackup: archive?.isExcludedFromBackup)
+    }
+
+    /// Tries again what `status()` reports: finishes a deletion, writes uncertain tickets
+    /// once more or asks for the key.
+    @discardableResult
+    func retry() -> HistoryStoreStatus {
+        load()
+        switch block {
+        case .deletionIncomplete: try? deleteAll()
+        case .inUse: loaded = false
+        // Reading again would forget which tickets are uncertain.
+        case nil where problem == .unreadable && archive?.state != .writeUncertain: loaded = false
+        case nil:
+            _ = openArchive()
+            archive?.retry()
+        }
+        let status = status()
+        notify()
+        return status
     }
 
     /// Yields after every change; read the values again then.
@@ -87,18 +150,23 @@ actor HistoryStore {
 
     /// Saves a new cleanup with every item pending. Call it before the first move,
     /// so a crash still leaves a trace.
-    func begin(_ items: [ScanItem], volumes: [String],
-               appVersion: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
-        throws -> HistoryRun {
+    nonisolated func begin(_ items: [ScanItem], volumes: [String],
+                           appVersion: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+        async throws -> HistoryRun {
+        try await begin(items, volumes: volumes, appVersion: appVersion, epoch: currentEpoch)
+    }
+
+    func begin(_ items: [ScanItem], volumes: [String], appVersion: String?, epoch: Int) throws -> HistoryRun {
         let run = HistoryRun(id: UUID(), startedAt: now(), finishedAt: nil, state: .running, appVersion: appVersion,
                              volumes: volumes, freeSpaceChange: nil, items: items.map(HistoryItem.init))
-        try change { $0.runs.append(run) }
+        try change(epoch) { $0.runs.append(run) }
+        archive?.verifyBackup()
         return run
     }
 
     func record(_ status: HistoryStatus, for item: HistoryItem.ID, in run: HistoryRun.ID) throws {
         try change { document in
-            let index = try Self.running(run, in: document)
+            let index = try running(run, in: document)
             guard let position = document.runs[index].items.firstIndex(where: { $0.id == item }) else {
                 throw HistoryError.notFound
             }
@@ -109,7 +177,7 @@ actor HistoryStore {
     func finish(_ run: HistoryRun.ID, stopped: Bool = false, freeSpaceChange: Int64? = nil) throws {
         let date = now()
         try change { document in
-            let index = try Self.running(run, in: document)
+            let index = try running(run, in: document)
             document.runs[index].close(stopped ? .stopped : .completed)
             document.runs[index].finishedAt = date
             document.runs[index].freeSpaceChange = freeSpaceChange
@@ -123,13 +191,18 @@ actor HistoryStore {
     @discardableResult
     func sample(at location: URL) throws -> VolumeDay? {
         guard let (volumeID, sample) = VolumeSample.measure(at: location, date: now()) else { return nil }
-        return try add(sample, on: volumeID)
+        return try add(sample, on: volumeID, epoch: currentEpoch)
     }
 
     @discardableResult
-    func add(_ sample: VolumeSample, on volumeID: String) throws -> VolumeDay {
-        load()
-        if let problem, problem != .damaged { throw HistoryError.unavailable(problem) }
+    nonisolated func add(_ sample: VolumeSample, on volumeID: String) async throws -> VolumeDay {
+        try await add(sample, on: volumeID, epoch: currentEpoch)
+    }
+
+    /// - Parameter epoch: `currentEpoch` when the sample was taken.
+    @discardableResult
+    func add(_ sample: VolumeSample, on volumeID: String, epoch: Int) throws -> VolumeDay {
+        try requireSummaries(epoch)
         let key = day(of: sample.takenAt)
         var updated = document
         let result: VolumeDay
@@ -163,33 +236,208 @@ actor HistoryStore {
     /// Call after the user changes the retention period.
     func applyRetention() throws { try change { _ in } }
 
-    /// Deletes every summary and measurement, including files set aside as damaged.
-    /// Items in the Trash are not touched.
+    /// Deletes every summary, measurement and restore ticket together with the key,
+    /// including files set aside as damaged. Items in the Trash are not touched, but can
+    /// no longer be restored from Arın.
+    ///
+    /// Throws `deletionNotStarted` when nothing was deleted, and `deletionIncomplete` when
+    /// something is left. After that nothing is saved until the rest is gone as well;
+    /// `retry()` and the next launch continue.
     func deleteAll() throws {
-        let files = FileManager.default
-        let names: [String]
-        do {
-            names = try files.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
-        } catch CocoaError.fileReadNoSuchFile {
-            names = []
+        load()
+        do { try claimFolder() } catch HistoryError.deletionIncomplete { /* Continue it. */ }
+        // From here on a crash is noticed at the next launch, which then finishes.
+        let marked = files.write(Data(), to: marker)
+        guard marked == .saved else {
+            if case let .deletionIncomplete(remaining) = block { throw HistoryError.deletionIncomplete(remaining) }
+            // A marker that turned up later would delete what is saved from now on.
+            if marked == .uncertain, !removeMarker() {
+                forget()
+                block = .deletionIncomplete(Set(HistoryRemainder.allCases))
+                notify()
+                throw HistoryError.deletionIncomplete(Set(HistoryRemainder.allCases))
+            }
+            throw HistoryError.deletionNotStarted
         }
-        for name in names where name == Self.fileName || name.hasPrefix(Self.damagedPrefix) {
-            try files.removeItem(at: folder.appending(path: name))
+        epoch.withLock { $0 += 1 }
+        defer {
+            epoch.withLock { $0 += 1 }
+            notify()
         }
-        loaded = true
+        finishDeletion()
+        if case let .deletionIncomplete(remaining) = block { throw HistoryError.deletionIncomplete(remaining) }
+        if keys != nil || files.exists(tickets) { _ = openArchive() }
+    }
+
+    /// Removes everything the marker stands for, and the marker last. Goes on after a
+    /// failure, to leave as little as possible.
+    private func finishDeletion() {
+        // Memory first: whatever fails below, nothing can be written back from it.
+        forget()
+        var remaining: Set<HistoryRemainder> = []
+        // Without the key even copies in a backup cannot be opened any more.
+        if let keys {
+            do {
+                try files.check(.deleteKey)
+                try keys.delete()
+            } catch { remaining.insert(.key) }
+        }
+        if !RestoreArchive.deleteFiles(in: tickets, files: files) { remaining.insert(.files) }
+        if !deleteSummaries() { remaining.insert(.files) }
+        if remaining.isEmpty, !removeMarker() { remaining.insert(.files) }
+        block = remaining.isEmpty ? nil : .deletionIncomplete(remaining)
+    }
+
+    private func forget() {
+        deletedRuns.formUnion(document.runs.map(\.id))
+        deletedRuns.formUnion(archive?.tickets.values.map(\.runID) ?? [])
         document = Document()
+        archive = nil
         problem = nil
         samplesSavedAt = .distantPast
-        notify()
+    }
+
+    private func deleteSummaries() -> Bool {
+        do {
+            for name in try files.names(in: folder) ?? []
+            where name == Self.fileName || name.hasPrefix(Self.damagedPrefix) || DurableFiles.isTemporary(name) {
+                try files.remove(folder.appending(path: name))
+            }
+            try files.sync(folder)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func removeMarker() -> Bool {
+        do {
+            try files.remove(marker)
+            try files.sync(folder)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: Restore tickets
+
+    /// Every ticket that can be opened, oldest first. They hold real paths: never log them.
+    func restoreTickets() -> [RestoreTicket] {
+        load()
+        guard block == nil, lock != nil else { return [] }
+        return openArchive().tickets.values.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// Saves a new ticket or a change to one. Nothing may be moved unless this succeeds.
+    nonisolated func save(_ ticket: RestoreTicket) async throws { try await save(ticket, epoch: currentEpoch) }
+
+    func save(_ ticket: RestoreTicket, epoch: Int) throws {
+        try require(epoch)
+        guard !deletedRuns.contains(ticket.runID) else { throw HistoryError.deleted }
+        try changeArchive { try $0.save(ticket) }
+    }
+
+    /// Removes the ticket of an item that was not moved. Unknown ones are fine.
+    func removeRestoreTicket(_ id: RestoreTicket.ID) throws {
+        try require(currentEpoch)
+        try changeArchive { try $0.remove(id) }
+    }
+
+    private func changeArchive(_ body: (inout RestoreArchive) throws -> Void) throws {
+        var updated = openArchive()
+        defer {
+            archive = updated
+            notify()
+        }
+        do { try body(&updated) } catch RestoreArchive.Failure.notSaved {
+            throw HistoryError.notSaved
+        } catch RestoreArchive.Failure.uncertain {
+            throw HistoryError.uncertain
+        } catch {
+            throw HistoryError.restoreUnavailable(updated.state)
+        }
+    }
+
+    /// Only while the folder is ours or does not exist yet.
+    private func openArchive() -> RestoreArchive {
+        if let archive { return archive }
+        let opened = RestoreArchive(folder: tickets, keys: keys, files: files)
+        archive = opened
+        return opened
+    }
+
+    // MARK: Access
+
+    nonisolated var currentEpoch: Int { epoch.withLock { $0 } }
+
+    /// Everything that is saved passes here first.
+    private func require(_ epoch: Int) throws {
+        load()
+        guard epoch == currentEpoch else { throw HistoryError.deleted }
+        try claimFolder()
+    }
+
+    private func requireSummaries(_ epoch: Int) throws {
+        try require(epoch)
+        if let problem, problem != .damaged { throw HistoryError.unavailable(problem) }
+    }
+
+    /// Makes sure that the folder exists and is locked by this process.
+    private func claimFolder() throws {
+        if lock?.covers(folder) != true {
+            do { try files.makeFolder(folder) } catch { throw HistoryError.notSaved }
+            // Another Arın may have saved something, or the folder is a different one.
+            loaded = false
+            load()
+        }
+        switch block {
+        case .inUse: throw HistoryError.inUse
+        case let .deletionIncomplete(remaining): throw HistoryError.deletionIncomplete(remaining)
+        case nil: break
+        }
+        guard lock != nil else { throw HistoryError.unavailable(problem ?? .unreadable) }
     }
 
     // MARK: File
 
-    private var file: URL { folder.appending(path: Self.fileName) }
+    private var file: URL { folder.appending(path: Self.fileName, directoryHint: .notDirectory) }
+    private var marker: URL { folder.appending(path: Self.markerName, directoryHint: .notDirectory) }
+    private var tickets: URL { folder.appending(path: "Restore", directoryHint: .isDirectory) }
 
     private func load() {
         guard !loaded else { return }
         loaded = true
+        lock = nil
+        block = nil
+        problem = nil
+        archive = nil
+        document = Document()
+        samplesSavedAt = .distantPast
+        do {
+            lock = try FolderLock(folder)
+        } catch FolderLock.Failure.missing {
+            return
+        } catch FolderLock.Failure.inUse {
+            block = .inUse
+            return
+        } catch {
+            problem = .unreadable
+            return
+        }
+        if files.isRegularFile(marker) {
+            // The old history is not even read.
+            finishDeletion()
+            if block != nil { return }
+        } else if files.exists(marker) {
+            // Not certain, so neither delete nor show nor save anything.
+            lock = nil
+            problem = .unreadable
+            return
+        }
+        for name in (try? files.names(in: folder)) ?? [] where DurableFiles.isTemporary(name) {
+            try? files.remove(folder.appending(path: name))
+        }
         let data: Data
         do {
             data = try Data(contentsOf: file)
@@ -220,9 +468,8 @@ actor HistoryStore {
     }
 
     /// Applies a change to a copy, so a failed save leaves memory and disk in step.
-    private func change(_ body: (inout Document) throws -> Void) throws {
-        load()
-        if let problem, problem != .damaged { throw HistoryError.unavailable(problem) }
+    private func change(_ epoch: Int? = nil, _ body: (inout Document) throws -> Void) throws {
+        try requireSummaries(epoch ?? currentEpoch)
         var updated = document
         try body(&updated)
         prune(&updated)
@@ -232,9 +479,12 @@ actor HistoryStore {
     }
 
     private func save(_ document: Document) throws {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(document).write(to: file, options: .atomic)
+        switch files.write(try JSONEncoder().encode(document), to: file) {
+        case .saved: break
+        case .notSaved: throw HistoryError.notSaved
+        // Memory keeps the old version; the next successful save settles it.
+        case .uncertain: throw HistoryError.uncertain
+        }
     }
 
     @discardableResult
@@ -247,8 +497,10 @@ actor HistoryStore {
         return document.runs.count + document.days.count != before
     }
 
-    private static func running(_ run: HistoryRun.ID, in document: Document) throws -> Int {
-        guard let index = document.runs.firstIndex(where: { $0.id == run }) else { throw HistoryError.notFound }
+    private func running(_ run: HistoryRun.ID, in document: Document) throws -> Int {
+        guard let index = document.runs.firstIndex(where: { $0.id == run }) else {
+            throw deletedRuns.contains(run) ? HistoryError.deleted : .notFound
+        }
         guard document.runs[index].state == .running else { throw HistoryError.notRunning }
         return index
     }
