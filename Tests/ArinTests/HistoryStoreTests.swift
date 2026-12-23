@@ -122,6 +122,81 @@ final class HistoryStoreTests: XCTestCase {
         }
     }
 
+    // MARK: Results and comparison
+
+    func testFiguresAreKeptApart() async throws {
+        let store = open()
+        let sizes: [Int64] = [1, 10, 100, 1_000, 10_000]
+        let run = try await store.begin(sizes.map { item("\($0).dmg", $0) }, volumes: ["V"])
+        try await store.record(.movedToTrash, for: run.items[0].id, in: run.id)
+        try await store.record(.skipped(.modified), for: run.items[1].id, in: run.id)
+        try await store.record(.skipped(.cancelled), for: run.items[2].id, in: run.id)
+        try await store.record(.failed(Failure.permissionDenied), for: run.items[3].id, in: run.id)
+        try await store.finish(run.id)                                  // the last outcome was never saved
+
+        let saved = await open().runs()
+        let figures = try XCTUnwrap(saved.first).figures
+        XCTAssertEqual(figures.selected, .init(count: 5, logicalSize: 11_111, allocatedSize: 22_222))
+        XCTAssertEqual(figures.moved, .init(count: 1, logicalSize: 1, allocatedSize: 2))
+        XCTAssertEqual(figures.skipped, .init(count: 2, logicalSize: 110, allocatedSize: 220))
+        XCTAssertEqual(figures.failed, .init(count: 1, logicalSize: 1_000, allocatedSize: 2_000))
+        XCTAssertEqual(figures.unknown, .init(count: 1, logicalSize: 10_000, allocatedSize: 20_000))
+        XCTAssertNil(figures.freeSpaceChange, "Not measured is not zero")
+    }
+
+    func testPreviousCleanupIsCompletedEarlierAndOnTheSameDisk() async throws {
+        let store = open()
+        func cleanup(_ volumes: [String], stopped: Bool = false) async throws -> UUID {
+            clock.advance(60)
+            let run = try await store.begin([], volumes: volumes)
+            try await store.finish(run.id, stopped: stopped, freeSpaceChange: 5)
+            return run.id
+        }
+        let first = try await cleanup(["V"])
+        let second = try await cleanup(["V"])
+        _ = try await cleanup(["V"], stopped: true)
+        _ = try await cleanup(["W"])
+        let both = try await cleanup(["V", "W"])
+        clock.advance(60)
+        let current = try await store.begin([], volumes: ["V"])
+
+        let whileRunning = await store.previousCompleted(on: ["V"], before: current.id)
+        XCTAssertEqual(whileRunning?.id, second, "Not the stopped one, not another disk")
+        try await store.finish(current.id)
+        let afterwards = await store.previousCompleted(on: ["V"], before: current.id)
+        XCTAssertEqual(afterwards?.id, second, "Never the cleanup itself")
+        let ofSecond = await store.previousCompleted(on: ["V"], before: second)
+        XCTAssertEqual(ofSecond?.id, first)
+        let ofFirst = await store.previousCompleted(on: ["V"], before: first)
+        XCTAssertNil(ofFirst)
+        let dryRun = await store.previousCompleted(on: ["V"])
+        XCTAssertEqual(dryRun?.id, current.id)
+        let anyOrder = await store.previousCompleted(on: ["W", "V"])
+        XCTAssertEqual(anyOrder?.id, both)
+    }
+
+    func testNoComparisonWithoutAKnownDisk() async throws {
+        let store = open()
+        for volumes in [[], [""], ["V", " "]] {
+            let run = try await store.begin([], volumes: volumes)
+            try await store.finish(run.id)
+            let previous = await store.previousCompleted(on: volumes)
+            XCTAssertNil(previous)
+        }
+        let run = try await store.begin([], volumes: ["V"])
+        try await store.finish(run.id)
+        let unknown = await store.previousCompleted(on: ["V"], before: UUID())
+        XCTAssertNil(unknown, "A cleanup that is not in the history has no known position")
+        let other = await store.previousCompleted(on: ["X"])
+        XCTAssertNil(other)
+    }
+
+    func testInterruptedCleanupIsNotCompared() async throws {
+        _ = try await open().begin([], volumes: ["V"])
+        let previous = await open().previousCompleted(on: ["V"])
+        XCTAssertNil(previous)
+    }
+
     // MARK: Measurements
 
     func testDailyChangeUsesFirstAndLastSample() async throws {
