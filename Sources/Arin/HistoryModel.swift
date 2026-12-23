@@ -172,6 +172,21 @@ enum HistoryError: Error, Equatable {
     case notFound
     /// The cleanup already ended.
     case notRunning
+    /// It belongs to a history that was deleted meanwhile. It must not come back.
+    case deleted
+    /// Not saved; what was saved before is untouched.
+    case notSaved
+    /// Written, but it may not survive a power failure. Do not rely on it.
+    case uncertain
+    /// Another running Arın owns the history.
+    case inUse
+    /// Restore tickets cannot be saved, see `HistoryStore.status()`.
+    case restoreUnavailable(RestoreStoreState)
+    /// Nothing was deleted: the start could not be recorded.
+    case deletionNotStarted
+    /// The history is no longer shown, but something is left. Nothing is saved until
+    /// `HistoryStore.retry()` or the next launch has finished it.
+    case deletionIncomplete(Set<HistoryRemainder>)
 }
 
 enum HistoryRetention {
