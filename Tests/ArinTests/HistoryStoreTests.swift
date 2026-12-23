@@ -122,6 +122,81 @@ final class HistoryStoreTests: XCTestCase {
         }
     }
 
+    // MARK: Results and comparison
+
+    func testFiguresAreKeptApart() async throws {
+        let store = open()
+        let sizes: [Int64] = [1, 10, 100, 1_000, 10_000]
+        let run = try await store.begin(sizes.map { item("\($0).dmg", $0) }, volumes: ["V"])
+        try await store.record(.movedToTrash, for: run.items[0].id, in: run.id)
+        try await store.record(.skipped(.modified), for: run.items[1].id, in: run.id)
+        try await store.record(.skipped(.cancelled), for: run.items[2].id, in: run.id)
+        try await store.record(.failed(Failure.permissionDenied), for: run.items[3].id, in: run.id)
+        try await store.finish(run.id)                                  // the last outcome was never saved
+
+        let saved = await open().runs()
+        let figures = try XCTUnwrap(saved.first).figures
+        XCTAssertEqual(figures.selected, .init(count: 5, logicalSize: 11_111, allocatedSize: 22_222))
+        XCTAssertEqual(figures.moved, .init(count: 1, logicalSize: 1, allocatedSize: 2))
+        XCTAssertEqual(figures.skipped, .init(count: 2, logicalSize: 110, allocatedSize: 220))
+        XCTAssertEqual(figures.failed, .init(count: 1, logicalSize: 1_000, allocatedSize: 2_000))
+        XCTAssertEqual(figures.unknown, .init(count: 1, logicalSize: 10_000, allocatedSize: 20_000))
+        XCTAssertNil(figures.freeSpaceChange, "Not measured is not zero")
+    }
+
+    func testPreviousCleanupIsCompletedEarlierAndOnTheSameDisk() async throws {
+        let store = open()
+        func cleanup(_ volumes: [String], stopped: Bool = false) async throws -> UUID {
+            clock.advance(60)
+            let run = try await store.begin([], volumes: volumes)
+            try await store.finish(run.id, stopped: stopped, freeSpaceChange: 5)
+            return run.id
+        }
+        let first = try await cleanup(["V"])
+        let second = try await cleanup(["V"])
+        _ = try await cleanup(["V"], stopped: true)
+        _ = try await cleanup(["W"])
+        let both = try await cleanup(["V", "W"])
+        clock.advance(60)
+        let current = try await store.begin([], volumes: ["V"])
+
+        let whileRunning = await store.previousCompleted(on: ["V"], before: current.id)
+        XCTAssertEqual(whileRunning?.id, second, "Not the stopped one, not another disk")
+        try await store.finish(current.id)
+        let afterwards = await store.previousCompleted(on: ["V"], before: current.id)
+        XCTAssertEqual(afterwards?.id, second, "Never the cleanup itself")
+        let ofSecond = await store.previousCompleted(on: ["V"], before: second)
+        XCTAssertEqual(ofSecond?.id, first)
+        let ofFirst = await store.previousCompleted(on: ["V"], before: first)
+        XCTAssertNil(ofFirst)
+        let dryRun = await store.previousCompleted(on: ["V"])
+        XCTAssertEqual(dryRun?.id, current.id)
+        let anyOrder = await store.previousCompleted(on: ["W", "V"])
+        XCTAssertEqual(anyOrder?.id, both)
+    }
+
+    func testNoComparisonWithoutAKnownDisk() async throws {
+        let store = open()
+        for volumes in [[], [""], ["V", " "]] {
+            let run = try await store.begin([], volumes: volumes)
+            try await store.finish(run.id)
+            let previous = await store.previousCompleted(on: volumes)
+            XCTAssertNil(previous)
+        }
+        let run = try await store.begin([], volumes: ["V"])
+        try await store.finish(run.id)
+        let unknown = await store.previousCompleted(on: ["V"], before: UUID())
+        XCTAssertNil(unknown, "A cleanup that is not in the history has no known position")
+        let other = await store.previousCompleted(on: ["X"])
+        XCTAssertNil(other)
+    }
+
+    func testInterruptedCleanupIsNotCompared() async throws {
+        _ = try await open().begin([], volumes: ["V"])
+        let previous = await open().previousCompleted(on: ["V"])
+        XCTAssertNil(previous)
+    }
+
     // MARK: Measurements
 
     func testDailyChangeUsesFirstAndLastSample() async throws {
@@ -357,6 +432,49 @@ final class HistoryStoreTests: XCTestCase {
 
     func testDeletingEmptyHistoryIsFine() async throws {
         try await open().deleteAll()
+    }
+
+    /// G93. The summary is already gone when another file cannot be deleted. The next
+    /// measurement must not write the old history back from memory.
+    func testHistoryStaysDeletedWhenDeletingStopsHalfway() async throws {
+        let store = open()
+        let old = try await store.begin([item("a.dmg", 10)], volumes: ["V"])
+        try await store.finish(old.id)
+        try await store.add(sample(100), on: "V")
+        let locked = try lockedFileAfterSummary()
+        defer { chflags(locked.path(percentEncoded: false), 0) }
+
+        do {
+            try await store.deleteAll()
+            XCTFail("Silme eksik kaldığını bildirmeliydi")
+        } catch {}
+        let inMemory = await store.runs()
+        XCTAssertEqual(inMemory, [], "Silinen geçmiş bellekte kaldı")
+        clock.advance(HistoryStore.sampleInterval)
+        _ = try? await store.add(sample(70), on: "V")
+        if let saved = try? String(contentsOf: file, encoding: .utf8) {
+            XCTAssertFalse(saved.contains(old.id.uuidString), "Silinen geçmiş diske geri yazıldı")
+        }
+        XCTAssertEqual(chflags(locked.path(percentEncoded: false), 0), 0)
+        let reopened = await open().runs()
+        XCTAssertEqual(reopened, [], "Silinen geçmiş yeniden açılınca geri geldi")
+    }
+
+    /// A damaged summary that cannot be deleted and that the folder lists after the
+    /// real one. The order depends on the name, so names are tried until it fits.
+    private func lockedFileAfterSummary() throws -> URL {
+        for _ in 0..<200 {
+            let url = folder.appending(path: "summary.corrupt-\(UUID().uuidString).json")
+            try Data("x".utf8).write(to: url)
+            let listed = try names()
+            if let summary = listed.firstIndex(of: "summary.json"),
+               let aside = listed.firstIndex(of: url.lastPathComponent), summary < aside {
+                XCTAssertEqual(chflags(url.path(percentEncoded: false), UInt32(UF_IMMUTABLE)), 0)
+                return url
+            }
+            try FileManager.default.removeItem(at: url)
+        }
+        throw XCTSkip("Klasör sırası uygun bir ad vermedi")
     }
 
     // MARK: Concurrency

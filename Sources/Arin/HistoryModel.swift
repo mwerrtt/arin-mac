@@ -95,6 +95,12 @@ struct HistoryRun: Codable, Identifiable, Hashable, Sendable {
     var selected: ScanReport.Total { total { _ in true } }
     /// Sizes of the items moved to the Trash.
     var moved: ScanReport.Total { total { $0.status == .movedToTrash } }
+    /// Everything the interface may show about this cleanup, each value on its own.
+    var figures: CleanupFigures {
+        CleanupFigures(selected: selected, moved: moved, skipped: total { $0.status.kind == .skipped },
+                       failed: total { $0.status.kind == .failed },
+                       unknown: total { $0.status.kind == .unknown }, freeSpaceChange: freeSpaceChange)
+    }
 
     private func total(where include: (HistoryItem) -> Bool) -> ScanReport.Total {
         items.reduce(into: .zero) { total, item in
@@ -104,6 +110,23 @@ struct HistoryRun: Codable, Identifiable, Hashable, Sendable {
             total.allocatedSize += item.allocatedSize
         }
     }
+}
+
+/// The results of one cleanup. Selected, moved, skipped, failed and unknown add up:
+/// `selected` is the sum of the others once the cleanup ended. The measured change of
+/// free space belongs to none of them and must not be added to or shown as one of them:
+/// moved items still take up space until the Trash is emptied.
+struct CleanupFigures: Hashable, Sendable {
+    let selected: ScanReport.Total
+    let moved: ScanReport.Total
+    /// Includes the items left over after the user stopped.
+    let skipped: ScanReport.Total
+    let failed: ScanReport.Total
+    /// The app quit, or could not save the outcome: may or may not have moved. While this
+    /// is not zero, `moved` is a lower limit.
+    let unknown: ScanReport.Total
+    /// Nil when it was not measured. Not zero.
+    let freeSpaceChange: Int64?
 }
 
 /// Free space of a volume at one moment.
@@ -149,6 +172,21 @@ enum HistoryError: Error, Equatable {
     case notFound
     /// The cleanup already ended.
     case notRunning
+    /// It belongs to a history that was deleted meanwhile. It must not come back.
+    case deleted
+    /// Not saved; what was saved before is untouched.
+    case notSaved
+    /// Written, but it may not survive a power failure. Do not rely on it.
+    case uncertain
+    /// Another running Arın owns the history.
+    case inUse
+    /// Restore tickets cannot be saved, see `HistoryStore.status()`.
+    case restoreUnavailable(RestoreStoreState)
+    /// Nothing was deleted: the start could not be recorded.
+    case deletionNotStarted
+    /// The history is no longer shown, but something is left. Nothing is saved until
+    /// `HistoryStore.retry()` or the next launch has finished it.
+    case deletionIncomplete(Set<HistoryRemainder>)
 }
 
 enum HistoryRetention {

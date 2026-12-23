@@ -11,9 +11,13 @@ final class Inspection: ObservableObject {
     @Published private(set) var selected = Set<ScanItem.ID>()
     private(set) var request = ScanRequest(roots: [])
     private var selectable = Set<ScanItem.ID>()
+    @Published private(set) var protectedPaths: [URL] = []
+    @Published private(set) var samplePaths: [URL] = []
     private var reader: Task<Void, Never>?
 
-    func start(_ request: ScanRequest, sample: Bool) {
+    func start(_ input: ScanRequest, sample: Bool) {
+        var request = input
+        request.excluded += sample ? samplePaths : protectedPaths
         guard session == nil, sample || !request.roots.isEmpty || !request.projects.isEmpty else { return }
         reset()
         self.request = request
@@ -33,7 +37,7 @@ final class Inspection: ObservableObject {
                     self.session = nil
                     self.report = result
                     if result.completion == .completed {
-                        let items = ScanReport.countable(result.items)
+                        let items = ScanReport.countable(result.items).filter { !self.isProtected($0) }
                         self.selectable = Set(items.map(\.id))
                         self.selected = Set(items.filter(\.isRecommended).map(\.id))
                     }
@@ -67,6 +71,29 @@ final class Inspection: ObservableObject {
         stopping = false
         sample = false
         progress = ScanProgress(processedItems: 0, elapsed: .zero)
+    }
+
+    func isProtected(_ item: ScanItem) -> Bool {
+        let path = ScanRules.path(item.location)
+        return request.excluded.contains {
+            ScanRules.contains(ScanRules.path($0), path) || ScanRules.contains(path, ScanRules.path($0))
+        }
+    }
+
+    func protect(_ item: ScanItem) {
+        guard canSelect(item), !isProtected(item) else { return }
+        if sample { samplePaths.append(item.location) } else { protectedPaths.append(item.location) }
+        request.excluded.append(item.location)
+        for candidate in report?.items ?? [] where isProtected(candidate) {
+            selectable.remove(candidate.id)
+            selected.remove(candidate.id)
+        }
+    }
+
+    func removeProtection(_ url: URL, example: Bool) {
+        if example { samplePaths.removeAll { $0 == url } }
+        else { protectedPaths.removeAll { $0 == url } }
+        // Keep the current report conservative until the next scan.
     }
 
     func canSelect(_ item: ScanItem) -> Bool { selectable.contains(item.id) }

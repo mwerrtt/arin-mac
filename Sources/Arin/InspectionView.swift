@@ -172,6 +172,10 @@ struct InspectionResults: View {
             if let item = detail {
                 FileInspector(item: item, close: { detail = nil }) {
                     if scan.canSelect(item) {
+                        Button("Koruma listesine ekle", systemImage: "shield") {
+                            scan.protect(item)
+                            detail = nil
+                        }
                         Button(scan.selected.contains(item.id) ? "Seçimden çıkar" : "Seç") {
                             scan.toggle(item)
                             detail = nil
@@ -216,7 +220,7 @@ struct InspectionResults: View {
                         Text(item.category.label).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Label(!allowed ? "Kilitli" : suggested ? "Düşük risk" : "İncele",
+                    Label(scan.isProtected(item) ? "Korumalı" : !allowed ? "Kilitli" : suggested ? "Düşük risk" : "İncele",
                           systemImage: !allowed ? "lock" : suggested ? "checkmark.shield" : "info.circle")
                         .foregroundStyle(!allowed ? Color.secondary : suggested ? .green : .orange)
                         .frame(width: 110, alignment: .leading)

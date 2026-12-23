@@ -4,6 +4,8 @@
 
 Bu aşama **veri modeli, karar kuralları ve bağlı disk bilgisidir**. Klasör açma, diske yazma, şifreleme, yer imi ve gerçek taşıma içermez; yeni izin gerektirmez. Bunlar test hesabındaki `--trash-probe` sonucundan sonra eklenecek.
 
+Depo, şifreleme ve yer imleri: [restore-store.md](restore-store.md) (G48–G99).
+
 ## 1. Model
 
 `Sources/Arin/RestoreTicket.swift` (kararlar) ve `Sources/Arin/RestoreVolumes.swift` (diskler):
@@ -31,6 +33,12 @@ accessDenied ──▶ expiredUnverified   (kapalı; yalnız 4.2'deki süre etki
 ```
 
 `pending` doğrudan `accessDenied`, `volumeOffline` ve `notInTrash` durumuna da geçebilir. `accessDenied` ile `volumeOffline` birbirine dönebilir.
+
+### Disk ve depo durumu
+
+- **Özet:** `RestoreMonitor.overview()` disk başına açık kayıt sayılarını, bağlantı durumunu ve depo durumunu verir. Kayıt, dosya adı veya yol içermez; yazdırıldığında disk adı ve UUID'si de görünmez.
+- **Bilinmeyen sıfır değildir:** Depo okunamıyorsa ya da hasarlı veya açılamayan kayıt varsa sayı `nil` olur.
+- **Bildirim:** `updates()` önce güncel özeti, sonra yalnız gerçek değişiklikleri gönderir. `VolumeEvents` ve deponun kendi bildirimlerini kullanır; belirli aralıklarla yoklama yapmaz. Disk bağlandığında geri alma başlamaz.
 
 ## 2. İlk tasarıma göre üç düzeltme
 
