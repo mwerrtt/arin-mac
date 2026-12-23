@@ -241,6 +241,21 @@ struct RestoreConflict: Hashable, Sendable {
     let existing: URL
     /// Nil when the item is asked about for the first time.
     var problem: Problem? = nil
+
+    /// What is in the way, to show next to the item from the Trash. Reads metadata only.
+    struct Existing: Hashable, Sendable {
+        let isDirectory: Bool
+        /// Nil for a folder: adding up its content could take long.
+        let size: Int64?
+        let modified: Date
+    }
+
+    /// Looks at the disk now, off the main thread. Nil when nothing readable is there.
+    func readExisting() async -> Existing? {
+        guard case let .success(entry) = ScanEntry.read(existing) else { return nil }
+        return Existing(isDirectory: entry.isDirectory, size: entry.isRegularFile ? entry.logicalSize : nil,
+                        modified: entry.modified)
+    }
 }
 
 /// Raised when another folder is at the original place, on the original disk. The item goes
@@ -318,7 +333,7 @@ struct RestoreDecision: Hashable, Sendable {
     }
 }
 
-enum RestoreSkipReason: String, Hashable, Sendable {
+enum RestoreSkipReason: String, CaseIterable, Hashable, Sendable {
     /// No longer in the Trash, for example after the Trash was emptied.
     case notInTrash
     /// Something else now sits at the Trash location.
@@ -341,6 +356,18 @@ enum RestoreSkipReason: String, Hashable, Sendable {
     /// The location was taken and the user chose to skip, or never gave a usable name.
     case conflictSkipped
     case permissionDenied
+    /// The restore was stopped before this item was moved.
+    case cancelled
+
+    /// Whether trying the same item again can end differently. False when the item in the
+    /// Trash is gone, is another one or cannot be verified any more.
+    var canRetry: Bool {
+        switch self {
+        case .notInTrash, .identityChanged, .modified, .fingerprintUnavailable: false
+        case .originalFolderMissing, .originalFolderChanged, .volumeIdentityUnavailable, .volumeIdentityChanged,
+             .conflictSkipped, .permissionDenied, .cancelled: true
+        }
+    }
 }
 
 struct RestoreOutcome: Identifiable, Hashable, Sendable {
@@ -350,6 +377,16 @@ struct RestoreOutcome: Identifiable, Hashable, Sendable {
         case restoredAsCopy(URL)
         case skipped(RestoreSkipReason)
         case failed(CleanupFailure)
+
+        /// To try again, start a new restore with just this record: everything is checked
+        /// from the beginning, and no earlier "apply to all" counts.
+        var canRetry: Bool {
+            switch self {
+            case .restored, .restoredAsCopy: false
+            case let .skipped(reason): reason.canRetry
+            case .failed: true
+            }
+        }
     }
 
     let record: TrashRecord
@@ -358,7 +395,9 @@ struct RestoreOutcome: Identifiable, Hashable, Sendable {
 }
 
 struct RestoreResult: Sendable {
+    /// One for each record, in the same order.
     let outcomes: [RestoreOutcome]
+    var completion: CleanupResult.Completion = .completed
 
     var restored: [RestoreOutcome] {
         outcomes.filter {
