@@ -5,7 +5,9 @@ struct ArinApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @AppStorage("appearance") private var appearance = Appearance.system
     @StateObject private var scan = Inspection()
-    @StateObject private var restore = RestoreDemo()
+    @StateObject private var restore = RestoreModel.shared
+    @StateObject private var example = RestoreDemo()
+    @State private var showsExample = false
     @State private var settings = false
 
     #if ARIN_TEST_CENTER
@@ -49,27 +51,36 @@ struct ArinApp: App {
                     #endif
             }
         }
-        Window("Geri Alma Merkezi · Örnek", id: "restore-demo") {
-            RestoreCenter(model: restore).preferredColorScheme(appearance.scheme)
+        Window("Geri Alma Merkezi", id: "restore") {
+            RestoreHome(live: restore, example: example, showsExample: $showsExample).preferredColorScheme(appearance.scheme)
         }
         .defaultSize(width: 990, height: 680)
         .windowResizability(.contentMinSize)
-        MenuBarExtra(isInserted: .constant(restore.stage != .select)) {
-            Text("Arın · Örnek işlem")
-            Text(restore.message)
+        // The real restore comes first; the example only shows while there is none.
+        MenuBarExtra(isInserted: .constant(isLive || example.stage != .select)) {
+            Text(isLive ? "Arın · Geri alma" : "Arın · Örnek işlem")
+            Text(menuTitle)
             RestoreLauncher()
-            if restore.stage == .progress {
-                Button("Durdur") { restore.stop() }.disabled(restore.stopping)
+            if isLive, restore.isRunning {
+                Button("Durdur") { Task { await restore.stop() } }.disabled(restore.isStopping)
+            } else if !isLive, example.stage == .progress {
+                Button("Durdur") { example.stop() }.disabled(example.stopping)
             }
         } label: {
-            Label(restore.message, systemImage: restore.stage == .conflict ? "exclamationmark.bubble.fill" : "arrow.uturn.backward.circle")
+            Label(menuTitle, systemImage: (isLive ? restore.stage : example.stage) == .conflict
+                  ? "exclamationmark.bubble.fill" : "arrow.uturn.backward.circle")
                 .labelStyle(.titleAndIcon)
         }
     }
 
+    private var isLive: Bool { restore.stage != .select }
+    private var menuTitle: String { isLive ? restore.message : example.message }
+
     private var home: some View {
         Home(settings: $settings, scan: scan)
             .sheet(isPresented: $settings) { Preferences(scan: scan) }
+            // After a crash: find out what really happened before anything else is moved.
+            .task { await restore.refresh() }
             .preferredColorScheme(appearance.scheme)
     }
 }
@@ -84,7 +95,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !RestoreDemo.keepsMenu
+        !RestoreDemo.keepsMenu && RestoreModel.shared.stage == .select
+    }
+
+    /// Quitting during a restore would leave items half way through the list.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let restore = RestoreModel.shared
+        guard restore.isRunning else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Geri alma sürüyor"
+        alert.informativeText = "Çıkarsan taşınmakta olan öğe tamamlanır, kalanlar Çöp Sepeti’nde bekler. Sonra kaldığın yerden sürdürebilirsin."
+        alert.addButton(withTitle: "Geri almayı sürdür")
+        alert.addButton(withTitle: "Durdur ve çık")
+        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        Task {
+            await restore.stopAndWait()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 }
 

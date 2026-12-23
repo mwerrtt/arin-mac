@@ -1,12 +1,11 @@
 import SwiftUI
 import QuickLook
-import UserNotifications
 
 struct RestoreLauncher: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
-        Button("Geri al · Örnek", systemImage: "arrow.uturn.backward") {
-            openWindow(id: "restore-demo")
+        Button("Geri Alma Merkezi", systemImage: "arrow.uturn.backward") {
+            openWindow(id: "restore")
             NSApp.activate()
         }
     }
@@ -115,14 +114,7 @@ struct RestoreCenter: View {
     }
 
     private func info(_ title: String, _ text: String, _ icon: String, _ color: Color) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: icon).font(.title2).foregroundStyle(color)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline).foregroundStyle(color)
-                Text(text).foregroundStyle(.secondary)
-            }
-            Spacer()
-        }.padding(16).background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
+        RestoreNote(title: title, text: text, icon: icon, color: color)
     }
 
     private var filters: some View {
@@ -272,11 +264,9 @@ struct RestoreCenter: View {
             case .select:
                 Toggle("Karar bildirimi", isOn: Binding(get: { model.notify }, set: { enabled in
                     guard enabled else { model.notify = false; return }
-                    guard Bundle.main.bundleIdentifier != nil else { denied = true; return }
                     Task {
-                        let ok = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])) == true
-                        if !ok { denied = true }
-                        model.notify = ok
+                        model.notify = await RestoreAttention.allow()
+                        denied = !model.notify
                     }
                 }))
                 Spacer()

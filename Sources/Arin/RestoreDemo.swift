@@ -1,5 +1,4 @@
 import SwiftUI
-import UserNotifications
 
 /// Entirely synthetic. No URLs, bookmarks, permissions or live history records.
 struct RestoreExample: Identifiable {
@@ -39,7 +38,7 @@ struct RestoreFilter {
 
 @MainActor
 final class RestoreDemo: ObservableObject {
-    enum Stage { case select, progress, conflict, result }
+    typealias Stage = RestoreStage
     enum Outcome: Equatable {
         case restored(String), skipped, missing, offline, cancelled
         var title: String {
@@ -118,16 +117,7 @@ final class RestoreDemo: ObservableObject {
             } else {
                 draft = RestoreDraft()
                 stage = .conflict
-                if automatic && !visible {
-                    NSApp.requestUserAttention(.informationalRequest)
-                    if notify {
-                        let content = UNMutableNotificationContent()
-                        content.title = "Arın · Örnek geri alma"
-                        content.body = "Ad çakışması için menü çubuğundan bir karar seç."
-                        let request = UNNotificationRequest(identifier: "restore-demo", content: content, trigger: nil)
-                        UNUserNotificationCenter.current().add(request, withCompletionHandler: { _ in })
-                    }
-                }
+                if automatic && !visible { RestoreAttention.ask(notify: notify, title: "Arın · Örnek geri alma") }
                 return
             }
         case .missing where !repaired.contains(item.id): results[item.id] = .missing
