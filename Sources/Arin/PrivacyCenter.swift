@@ -7,6 +7,8 @@ struct PrivacyCenter: View {
     @State private var demo = false
     @State private var tab = 0
     @State private var live = PrivacyOverview()
+    @State private var overview: RestoreOverview?
+    @StateObject private var deletion = PrivacyDeletion()
     @State private var example = PrivacyExample()
     @State private var folder = 0
     @State private var notice = ""
@@ -58,7 +60,7 @@ struct PrivacyCenter: View {
                 Spacer()
                 if !demo {
                     Button("Anonim raporu kopyala") {
-                        let report = live.diagnostic(events: scan.accessEvents.count)
+                        let report = live.diagnostic(events: scan.accessEvents.count, overview: overview)
                         NSPasteboard.general.clearContents()
                         notice = NSPasteboard.general.setString(report, forType: .string)
                             ? "Rapor panoya kopyalandı." : "Kopyalanamadı."
@@ -78,15 +80,28 @@ struct PrivacyCenter: View {
         .background(LinearGradient(colors: [.accentColor.opacity(0.11), .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
         .onChange(of: demo) { notice = ""; consent = false }
         .onChange(of: tab) { notice = ""; consent = false }
+        .disabled(deletion.busy)
+        .interactiveDismissDisabled(deletion.busy)
         .task(id: demo) {
             guard !demo else { return }
-            let events = VolumeEvents.changes()
-            live = await PrivacyOverview.read()
+            for await update in RestoreMonitor().updates() {
+                guard !Task.isCancelled else { return }
+                overview = update.overview
+                if update.changes.contains(where: { change in
+                    switch change {
+                    case .connected, .disconnected: true
+                    default: false
+                    }
+                }) { notice = "Disk bağlantısı değişti. Liste güncellendi." }
+            }
+        }
+        .task(id: demo) {
+            guard !demo else { return }
+            let events = await HistoryStore.shared.changes()
+            live = await HistoryStore.shared.privacySnapshot()
             for await _ in events {
+                let next = await HistoryStore.shared.privacySnapshot()
                 guard !Task.isCancelled else { return }
-                let next = await PrivacyOverview.read()
-                guard !Task.isCancelled else { return }
-                if next.volumes != live.volumes { notice = "Disk bağlantısı değişti. Liste güncellendi." }
                 live = next
             }
         }
@@ -166,7 +181,7 @@ struct PrivacyCenter: View {
                     }
                 }
                 Divider()
-                Text("Seçimi unutmak macOS izinlerini değiştirmez. Kalıcı klasör izinleri bu sürümde etkin değil.").foregroundStyle(.secondary)
+                Text("Seçimi unutmak macOS izinlerini değiştirmez. Arın’ın kayıtlı erişimlerini aşağıdan yönetebilirsin.").foregroundStyle(.secondary)
                 HStack {
                     Button("Seçimi unut…") { confirmation = .forget }.disabled(roots.isEmpty || scan.session != nil)
                     Button("macOS izinlerini aç") {
@@ -174,6 +189,9 @@ struct PrivacyCenter: View {
                            !NSWorkspace.shared.open(url) { notice = "Sistem Ayarları → Gizlilik ve Güvenlik → Dosyalar ve Klasörler" }
                     }
                 }
+            }
+            card("Arın’ın kayıtlı klasör erişimleri", "folder.badge.minus") {
+                StoredAccessView(accesses: live.accesses, complete: readable)
             }
             card("Bu oturumdaki erişimler", "clock") {
                 if scan.accessEvents.isEmpty { Text("Henüz erişim kaydı yok.") }
@@ -187,7 +205,7 @@ struct PrivacyCenter: View {
     }
 
     private var tickets: Int { example.records.reduce(0) { $0 + $1.tickets } }
-    private var readable: Bool { live.status?.state == .ready && live.status?.unopenedTickets == 0 }
+    private var readable: Bool { overview?.isComplete == true }
 
     @ViewBuilder private var disks: some View {
         card("Bağlı diskler", "externaldrive") {
@@ -202,17 +220,21 @@ struct PrivacyCenter: View {
                     Button(example.locked ? "Güvenliği incele" : "Klasör erişimini incele") { tab = example.locked ? 2 : 0 }
                 }
             } else {
-                ForEach(live.volumes.filter { $0.root == "/" || $0.root.hasPrefix("/Volumes/") }, id: \.root) { disk in
-                    HStack {
-                        Label(disk.name, systemImage: disk.root == "/" ? "internaldrive" : "externaldrive")
-                        Spacer()
-                        if let count = live.pending(on: disk) {
-                            Text(readable ? "\(count) açık kayıt" : "Kayıt sayısı bilinmiyor")
-                        } else { Text("Disk kimliği doğrulanamadı") }
+                if let overview {
+                    ForEach(overview.disks) { disk in
+                        HStack {
+                            Label(disk.name ?? "Bağlı olmayan disk", systemImage: "externaldrive")
+                            Spacer()
+                            switch disk.connection {
+                            case .unidentified: Text("Disk kimliği doğrulanamadı").foregroundStyle(.orange)
+                            case .disconnected: Text("Disk bekleniyor").foregroundStyle(.secondary)
+                            case .connected: Text("Bağlı").foregroundStyle(.green)
+                            }
+                            Text(disk.waiting.map { "\($0) açık kayıt" } ?? "Kayıt sayısı bilinmiyor")
+                        }
                     }
-                }
-                if readable { Text("Bağlantısı doğrulanamayan disklerde \(live.disconnected) açık kayıt var.") }
-                else { Button("Depo durumunu incele") { tab = 2 } }
+                    if !overview.isComplete { Button("Depo durumunu incele") { tab = 2 } }
+                } else { ProgressView() }
             }
         }
         card("Disk yeniden bağlandığında", "bell") {
@@ -260,7 +282,7 @@ struct PrivacyCenter: View {
         card("Geçmişi sil", "clock.arrow.circlepath") {
             Picker("Dönem", selection: $period) {
                 ForEach(PrivacyPeriod.allCases, id: \.self) { Text($0.rawValue) }
-            }.pickerStyle(.segmented).disabled(!demo).onChange(of: period) { consent = false }
+            }.pickerStyle(.segmented).onChange(of: period) { consent = false }
             if demo {
                 LabeledContent("Silinecek özet", value: "\(selection.count)")
                 LabeledContent("Etkilenen geri alma kaydı", value: "\(affected)")
@@ -270,12 +292,11 @@ struct PrivacyCenter: View {
                 Button("Örnek geçmişi sil…", role: .destructive) { confirmation = .erase }
                     .disabled(selection.isEmpty || (affected > 0 && !consent))
             } else {
-                Text("Tarih aralığına göre silme henüz kullanılamıyor. İşlemi örnek verilerle deneyebilirsin.")
-                Button("Örnek verilerle dene") { demo = true }
+                LiveDeletionView(period: period, deletion: deletion)
             }
         }
         card("Neler korunur?", "checkmark.shield") {
-            Text("Geçmişi silmek Çöp Sepeti’ni boşaltmaz. Kişisel dosyalar, koruma listesi ve klasör izinleri değişmez.")
+            Text("Geçmişi silmek Çöp Sepeti’ni boşaltmaz. Kişisel dosyalar, koruma listesi ve macOS izinleri değişmez. Silinen kayıtların içindeki klasör erişimleri de kaldırılır.")
         }
     }
 }
