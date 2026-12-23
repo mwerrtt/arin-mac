@@ -69,6 +69,7 @@ struct CleanupHistoryView: View {
             HStack {
                 Text("Temizlik geçmişi").font(.system(size: 29, weight: .bold))
                 Spacer()
+                RestoreLauncher()
                 Picker("Veri", selection: $demo) {
                     Text("Geçmişim").tag(false)
                     Text("Örnek veriler").tag(true)

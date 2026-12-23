@@ -5,6 +5,7 @@ struct ArinApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @AppStorage("appearance") private var appearance = Appearance.system
     @StateObject private var scan = Inspection()
+    @StateObject private var restore = RestoreDemo()
     @State private var settings = false
 
     #if ARIN_TEST_CENTER
@@ -38,12 +39,31 @@ struct ArinApp: App {
                     .disabled(settings || center)
             }
             #endif
+            CommandMenu("Geri alma") {
+                RestoreLauncher()
+            }
             CommandGroup(replacing: .appSettings) {
                 Button("Ayarlar…") { settings = true }.keyboardShortcut(",", modifiers: .command)
                     #if DEBUG || ARIN_TEST_CENTER
                     .disabled(center)
                     #endif
             }
+        }
+        Window("Geri Alma Merkezi · Örnek", id: "restore-demo") {
+            RestoreCenter(model: restore).preferredColorScheme(appearance.scheme)
+        }
+        .defaultSize(width: 990, height: 680)
+        .windowResizability(.contentMinSize)
+        MenuBarExtra(isInserted: .constant(restore.stage != .select)) {
+            Text("Arın · Örnek işlem")
+            Text(restore.message)
+            RestoreLauncher()
+            if restore.stage == .progress {
+                Button("Durdur") { restore.stop() }.disabled(restore.stopping)
+            }
+        } label: {
+            Label(restore.message, systemImage: restore.stage == .conflict ? "exclamationmark.bubble.fill" : "arrow.uturn.backward.circle")
+                .labelStyle(.titleAndIcon)
         }
     }
 
@@ -63,7 +83,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if SelfTestCommand.isRequested { SelfTestCommand.run() }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        !RestoreDemo.keepsMenu
+    }
 }
 
 extension Appearance {
