@@ -421,7 +421,8 @@ final class CleanupSessionTests: XCTestCase {
     }
 
     /// Restores Tool.dmg into a taken location and runs `change` before answering "keep both".
-    private func restoreTool(change: @escaping @Sendable (TrashRecord, SwitchableDisk) throws -> Void)
+    private func restoreTool(choosing choice: RestoreDecision.Choice = .keepBoth,
+                             change: @escaping @Sendable (TrashRecord, SwitchableDisk) throws -> Void)
         async throws -> (status: RestoreOutcome.Status, tool: TrashRecord) {
         let result = try await moveAll()
         let tool = try XCTUnwrap(result.trashed.first { $0.original.lastPathComponent == "Tool.dmg" })
@@ -430,7 +431,7 @@ final class CleanupSessionTests: XCTestCase {
         let disk = SwitchableDisk(id)
         let restore = await TrashRestorer(volumes: disk).restore([tool]) { _ in
             do { try change(tool, disk) } catch { XCTFail("\(error)") }
-            return RestoreDecision(choice: .keepBoth)
+            return RestoreDecision(choice: choice)
         }
         return (try XCTUnwrap(restore.outcomes.first?.status), tool)
     }
@@ -527,5 +528,116 @@ final class CleanupSessionTests: XCTestCase {
             XCTAssertTrue(restore.outcomes.allSatisfy { $0.status == .skipped(reason) })
         }
         XCTAssertTrue(result.trashed.allSatisfy(isInTrash))
+    }
+
+    // MARK: Restoring under a chosen name
+
+    /// Answers in turn and keeps the conflicts it was asked about.
+    private actor Answers {
+        private var next: [RestoreDecision]
+        private(set) var conflicts: [RestoreConflict] = []
+        init(_ next: [RestoreDecision]) { self.next = next }
+        func answer(_ conflict: RestoreConflict) -> RestoreDecision {
+            conflicts.append(conflict)
+            return next.isEmpty ? RestoreDecision(choice: .skip) : next.removeFirst()
+        }
+    }
+
+    private func names(in folder: String) throws -> Set<String> {
+        Set(try FileManager.default.contentsOfDirectory(atPath: url(folder).path))
+    }
+
+    private func toolInTheWay() async throws -> TrashRecord {
+        let result = try await moveAll()
+        try write("Downloads/Tool.dmg", 10, byte: 1)
+        return try XCTUnwrap(result.trashed.first { $0.original.lastPathComponent == "Tool.dmg" })
+    }
+
+    func testRestoreUnderAChosenName() async throws {
+        // Characters with a meaning in a URL or a shell are ordinary in a name.
+        for name in ["Yeni araç.dmg", "~", "%2e%2e", "a#b?c.dmg", "👩‍🚀.dmg", ".gizli"] {
+            let tool = try await toolInTheWay()
+            let restore = await TrashRestorer().restore([tool]) { _ in RestoreDecision(choice: .rename(name)) }
+            guard case let .restoredAsCopy(place)? = restore.outcomes.first?.status else { return XCTFail(name) }
+            XCTAssertEqual(place.lastPathComponent, name)
+            guard case let .success(entry) = ScanEntry.read(place) else { return XCTFail(name) }
+            XCTAssertEqual(entry.id, tool.item.id, "The same file, under the chosen name")
+            XCTAssertEqual(try Data(contentsOf: url("Downloads/Tool.dmg")).count, 10, "Not overwritten")
+            XCTAssertEqual(try names(in: "Downloads"), ["Tool.dmg", name])
+            try FileManager.default.removeItem(at: root)
+            try write("Downloads/Tool.dmg", 2_500)
+            try write("Library/Caches/Homebrew/downloads/a.tar.gz", 1_500)
+            try write("Library/Caches/com.example.video/v.cache", 3_000)
+            try write("Library/Developer/Xcode/DerivedData/Proj/Build/app", 4_000)
+            try write("big.bin", 8_000)
+        }
+    }
+
+    func testInvalidNamesAreRefusedAndAskedAboutAgain() async throws {
+        let bad: [(String, RestoreName.Problem)] = [
+            ("", .empty), (".", .reserved), ("..", .reserved),
+            ("../kacti.dmg", .containsSeparator), ("/tmp/kacti.dmg", .containsSeparator), ("a:b", .containsSeparator),
+            ("a\nb", .containsControlCharacter), ("a\0b", .containsControlCharacter), ("a\u{202E}gmd.exe", .containsControlCharacter),
+            (" a", .surroundingWhitespace), ("a ", .surroundingWhitespace), ("   ", .surroundingWhitespace),
+            (String(repeating: "ş", count: 128), .tooLong)
+        ]
+        for (name, problem) in bad { XCTAssertEqual(RestoreName.problem(in: name), problem, name.debugDescription) }
+        XCTAssertNil(RestoreName.problem(in: String(repeating: "a", count: 255)))
+
+        let tool = try await toolInTheWay()
+        let before = try names(in: "Downloads"), outside = try names(in: "")
+        let answers = Answers(bad.map { RestoreDecision(choice: .rename($0.0)) })
+        let restore = await TrashRestorer().restore([tool]) { await answers.answer($0) }
+        XCTAssertEqual(restore.outcomes.first?.status, .skipped(.conflictSkipped))
+        let problems = await answers.conflicts.map(\.problem)
+        XCTAssertEqual(problems, [nil] + bad.map { .invalidName($0.1) })
+        XCTAssertTrue(isInTrash(tool))
+        XCTAssertEqual(try names(in: "Downloads"), before)
+        XCTAssertEqual(try names(in: ""), outside)
+    }
+
+    func testTakenNameRaisesTheConflictAgain() async throws {
+        let tool = try await toolInTheWay()
+        try write("Downloads/Dolu.dmg", 20, byte: 2)
+        let answers = Answers([.init(choice: .rename("Dolu.dmg")), .init(choice: .rename("Boş.dmg"))])
+        let restore = await TrashRestorer().restore([tool]) { await answers.answer($0) }
+        let asked = await answers.conflicts
+        XCTAssertEqual(asked.map(\.problem), [nil, .nameTaken])
+        XCTAssertEqual(asked.map(\.existing.lastPathComponent), ["Tool.dmg", "Dolu.dmg"])
+        XCTAssertEqual(restore.outcomes.first?.status, .restoredAsCopy(url("Downloads/Boş.dmg")))
+        XCTAssertEqual(try Data(contentsOf: url("Downloads/Dolu.dmg")), Data(repeating: 2, count: 20), "Not overwritten")
+    }
+
+    func testNameTakenWhileTheUserTypesIsNotOverwritten() async throws {
+        let late = Data(repeating: 7, count: 30)
+        let (status, tool) = try await restoreTool(choosing: .rename("Yeni.dmg")) { tool, _ in
+            let place = tool.original.deletingLastPathComponent().appending(path: "Yeni.dmg")
+            if !FileManager.default.fileExists(atPath: place.path) { try late.write(to: place) }
+        }
+        XCTAssertEqual(status, .skipped(.conflictSkipped), "Asked until the limit, never moved")
+        XCTAssertEqual(try Data(contentsOf: url("Downloads/Yeni.dmg")), late)
+        XCTAssertTrue(isInTrash(tool))
+    }
+
+    func testChosenNameIsAlsoCheckedAgainAfterTheDecision() async throws {
+        let (disk, _) = try await restoreTool(choosing: .rename("Yeni.dmg")) { _, disk in disk.become("other") }
+        XCTAssertEqual(disk, .skipped(.volumeIdentityChanged))
+        XCTAssertFalse(exists("Downloads/Yeni.dmg"))
+    }
+
+    func testChosenNameIsNeverAppliedToAll() async throws {
+        let result = try await moveAll()
+        try write("Downloads/Tool.dmg", 10)
+        try write("big.bin", 10)
+        let records = ["Tool.dmg", "big.bin"].compactMap { name in
+            result.trashed.first { $0.original.lastPathComponent == name }
+        }
+        let answers = Answers([.init(choice: .rename("Yeni.dmg"), applyToAll: true), .init(choice: .skip)])
+        let restore = await TrashRestorer().restore(records) { await answers.answer($0) }
+        let asked = await answers.conflicts
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertEqual(restore.outcomes.map(\.status), [.restoredAsCopy(url("Downloads/Yeni.dmg")), .skipped(.conflictSkipped)])
+        XCTAssertEqual(RestoreDecision(choice: .keepBoth, applyToAll: true).remembered, .keepBoth)
+        XCTAssertNil(RestoreDecision(choice: .rename("a"), applyToAll: true).remembered)
     }
 }

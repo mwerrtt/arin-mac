@@ -214,24 +214,87 @@ struct CleanupResult: Sendable {
 
 // MARK: Restore
 
-/// Raised when the original location is taken. Nothing is ever overwritten.
+/// Raised when the wanted location is taken. Nothing is ever overwritten.
 struct RestoreConflict: Hashable, Sendable {
+    /// Why the user is asked again about the same item.
+    enum Problem: Hashable, Sendable {
+        /// The chosen name cannot be used. Nothing was tried with it.
+        case invalidName(RestoreName.Problem)
+        /// The chosen name is taken as well; `existing` is the item that has it.
+        case nameTaken
+    }
+
     let record: TrashRecord
-    /// The item that now sits at the original location.
+    /// The item in the way: at the original location, or under the chosen name.
     let existing: URL
+    /// Nil when the item is asked about for the first time.
+    var problem: Problem? = nil
+}
+
+/// Checks a name typed by the user. The restore checks it itself; the interface can use
+/// the same rules while typing. Names are never corrected, only accepted or refused.
+enum RestoreName {
+    enum Problem: String, Hashable, Sendable {
+        case empty
+        /// "." and "..".
+        case reserved
+        /// "/" would lead to another folder. Finder shows a stored ":" as "/".
+        case containsSeparator
+        /// Line breaks and other invisible characters, including those that reverse the
+        /// writing direction and can disguise an extension.
+        case containsControlCharacter
+        /// A space or line break at the start or end.
+        case surroundingWhitespace
+        /// More than 255 bytes in UTF-8.
+        case tooLong
+        /// The disk itself refused the name.
+        case notSupported
+    }
+
+    /// Nil when the name can be tried.
+    static func problem(in name: String) -> Problem? {
+        if name.isEmpty { return .empty }
+        if name == "." || name == ".." { return .reserved }
+        let scalars = name.unicodeScalars
+        if scalars.contains(where: { $0 == "/" || $0 == ":" }) { return .containsSeparator }
+        if scalars.contains(where: isInvisible) { return .containsControlCharacter }
+        if name.trimmingCharacters(in: .whitespacesAndNewlines) != name { return .surroundingWhitespace }
+        return name.utf8.count > 255 ? .tooLong : nil
+    }
+
+    /// Joiners inside emoji and some scripts are format characters too, and stay allowed.
+    private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .control, .lineSeparator, .paragraphSeparator: true
+        default: (0x202A...0x202E).contains(scalar.value) || (0x2066...0x2069).contains(scalar.value)
+        }
+    }
 }
 
 struct RestoreDecision: Hashable, Sendable {
-    enum Choice: String, Hashable, Sendable {
+    enum Choice: Hashable, Sendable {
         /// Restore under a free name, such as "Tool 2.dmg", next to the existing item.
         case keepBoth
+        /// Restore under this name in the original folder. A file name with its extension,
+        /// never a path. An invalid or taken name raises the conflict again.
+        case rename(String)
         /// Leave the item in the Trash.
         case skip
     }
 
     var choice: Choice
-    /// Use the same choice for the remaining conflicts of this restore only.
+    /// Use the same choice for the remaining conflicts of this restore only. Has no
+    /// effect on `rename`: one name cannot be right for several items.
     var applyToAll = false
+
+    /// The choice for the following conflicts, if any.
+    var remembered: Choice? {
+        guard applyToAll else { return nil }
+        switch choice {
+        case .keepBoth, .skip: return choice
+        case .rename: return nil
+        }
+    }
 }
 
 enum RestoreSkipReason: String, Hashable, Sendable {
@@ -248,7 +311,7 @@ enum RestoreSkipReason: String, Hashable, Sendable {
     case volumeIdentityUnavailable
     /// Another disk than the one the item was moved on.
     case volumeIdentityChanged
-    /// The original location was taken and the user chose to skip.
+    /// The location was taken and the user chose to skip, or never gave a usable name.
     case conflictSkipped
     case permissionDenied
 }
@@ -256,7 +319,7 @@ enum RestoreSkipReason: String, Hashable, Sendable {
 struct RestoreOutcome: Identifiable, Hashable, Sendable {
     enum Status: Hashable, Sendable {
         case restored(URL)
-        /// Restored next to an existing item under a new name.
+        /// Restored under another name: a free one, or the one the user chose.
         case restoredAsCopy(URL)
         case skipped(RestoreSkipReason)
         case failed(CleanupFailure)

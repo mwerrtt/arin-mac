@@ -139,12 +139,13 @@ enum FreeSpace {
 // MARK: Restore
 
 /// Puts items back from the Trash. Never overwrites: a taken location is a
-/// conflict that the user resolves with "keep both" or "skip".
+/// conflict that the user resolves with "keep both", a new name or "skip".
 struct TrashRestorer: Sendable {
     var volumes: any VolumeIdentifying = SystemVolumeIdentity()
 
-    /// - Parameter decide: Asked once per conflict, unless an earlier answer had
-    ///   `applyToAll`. Called off the main thread; hop to the main actor for UI.
+    /// - Parameter decide: Asked once per conflict, and again when the chosen name cannot
+    ///   be used. Not asked when an earlier answer had `applyToAll`. Called off the main
+    ///   thread; hop to the main actor for UI.
     ///   The "apply to all" answer lasts for this call only.
     func restore(_ records: [TrashRecord],
                  decide: @escaping @Sendable (RestoreConflict) async -> RestoreDecision) async -> RestoreResult {
@@ -171,24 +172,52 @@ struct TrashRestorer: Sendable {
         }
 
         // The original location is taken.
-        let choice: RestoreDecision.Choice
-        if let remembered {
-            choice = remembered
-        } else {
-            let decision = await decide(RestoreConflict(record: record, existing: record.original))
-            if decision.applyToAll { remembered = decision.choice }
-            choice = decision.choice
-        }
-        guard choice == .keepBoth else { return .skipped(.conflictSkipped) }
+        var conflict = RestoreConflict(record: record, existing: record.original)
+        for _ in 0..<Self.maximumQuestions {
+            let choice: RestoreDecision.Choice
+            if let remembered {
+                choice = remembered
+            } else {
+                let decision = await decide(conflict)
+                remembered = decision.remembered
+                choice = decision.choice
+            }
+            if choice == .skip { return .skipped(.conflictSkipped) }
+            if case let .rename(name) = choice, let problem = RestoreName.problem(in: name) {
+                conflict = RestoreConflict(record: record, existing: record.original, problem: .invalidName(problem))
+                continue
+            }
 
-        // The answer may have taken minutes. What was true before it proves nothing now:
-        // the Trash may be emptied, the disk swapped or the folder replaced.
-        switch verify(record) {
-        case let .passed(now): guard now.folder == before.folder else { return .skipped(.originalFolderChanged) }
-        case let .refused(status): return status
+            // The answer may have taken minutes. What was true before it proves nothing now:
+            // the Trash may be emptied, the disk swapped or the folder replaced.
+            switch verify(record) {
+            case let .passed(now): guard now.folder == before.folder else { return .skipped(.originalFolderChanged) }
+            case let .refused(status): return status
+            }
+            guard case let .rename(name) = choice else {
+                return restoreNumbered(record, isDirectory: before.isDirectory)
+            }
+            let target = record.original.deletingLastPathComponent()
+                .appending(path: name, directoryHint: before.isDirectory ? .isDirectory : .notDirectory)
+            switch ExclusiveMove.move(record.trashed, to: target) {
+            case 0: return name == record.original.lastPathComponent ? .restored(target) : .restoredAsCopy(target)
+            case EEXIST, ENOTEMPTY:
+                // Taken, perhaps only a moment ago: ask again instead of picking a name.
+                conflict = RestoreConflict(record: record, existing: target, problem: .nameTaken)
+            case ENAMETOOLONG, EILSEQ, EINVAL:
+                conflict = RestoreConflict(record: record, existing: record.original, problem: .invalidName(.notSupported))
+            case let code: return status(for: code, record)
+            }
         }
+        return .skipped(.conflictSkipped)
+    }
+
+    /// Ends a restore whose `decide` keeps giving an unusable name without a user involved.
+    static let maximumQuestions = 100
+
+    private func restoreNumbered(_ record: TrashRecord, isDirectory: Bool) -> RestoreOutcome.Status {
         for number in 2...999 {
-            let candidate = ExclusiveMove.numbered(record.original, number, isDirectory: before.isDirectory)
+            let candidate = ExclusiveMove.numbered(record.original, number, isDirectory: isDirectory)
             switch ExclusiveMove.move(record.trashed, to: candidate) {
             case 0: return .restoredAsCopy(candidate)
             case EEXIST, ENOTEMPTY: continue
