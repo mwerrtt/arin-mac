@@ -2,7 +2,8 @@ import Foundation
 
 // Data contract for cleanup, shared with the SwiftUI layer. Reasons are
 // language-independent codes; the interface turns them into text.
-// This release only plans and rehearses (dry run). Nothing is moved or deleted.
+// Items are only ever moved to the Trash, never deleted. When a move fails,
+// the item stays where it is.
 
 /// Why a selected item is left out of a plan or a run.
 enum CleanupSkipReason: String, CaseIterable, Hashable, Sendable {
@@ -51,17 +52,12 @@ enum CleanupSkipReason: String, CaseIterable, Hashable, Sendable {
     /// It, or something inside it, could not be read, so it cannot be verified.
     case readFailed
 
+    /// The app that owns it is running (for example Xcode for DerivedData).
+    case ownerAppRunning
+
     // Run
     /// The run was stopped before reaching it.
     case cancelled
-}
-
-/// Metadata digest of an item, taken when the plan is made: relative paths, file
-/// numbers, sizes, modification and status-change times of everything inside.
-/// A run compares it again, so a same-size rewrite or a rename inside a folder
-/// is caught even when the modification date was set back. No file is read.
-struct CleanupFingerprint: Hashable, Sendable {
-    let digest: String
 }
 
 /// A selected item that passed every check, with its state at scan time.
@@ -100,12 +96,36 @@ struct CleanupPlan: Identifiable, Sendable {
 enum CleanupMode: String, Hashable, Sendable {
     /// Runs every check and reports what would happen. Changes nothing.
     case dryRun
+    /// Moves every entry that passes its final check to the Trash.
+    case moveToTrash
+}
+
+/// Why a move to the Trash failed. The item is left where it was.
+enum CleanupFailure: String, Hashable, Sendable {
+    case permissionDenied
+    /// The volume has no Trash, such as some network or external disks.
+    case trashUnavailable
+    case notFound
+    case other
+}
+
+/// An item that was moved to the Trash: what restoring it needs.
+struct TrashRecord: Identifiable, Hashable, Sendable {
+    let item: ScanItem
+    /// Where it was before the move.
+    let original: URL
+    /// Where it is in the Trash. macOS renames it there if the name is taken.
+    let trashed: URL
+    let movedAt: Date
+    var id: ScanItem.ID { item.id }
 }
 
 struct CleanupOutcome: Identifiable, Hashable, Sendable {
     enum Status: Hashable, Sendable {
         case wouldMoveToTrash
+        case movedToTrash(TrashRecord)
         case skipped(CleanupSkipReason)
+        case failed(CleanupFailure)
     }
 
     let item: ScanItem
@@ -113,16 +133,70 @@ struct CleanupOutcome: Identifiable, Hashable, Sendable {
     var id: ScanItem.ID { item.id }
 }
 
+/// Sent after every change, so the interface never has to add things up itself.
+struct CleanupProgress: Hashable, Sendable {
+    /// Entries finished so far, whatever their outcome.
+    var completedItems: Int
+    var totalItems: Int
+    /// Sizes of the finished entries.
+    var processed: ScanReport.Total
+    /// Sizes of all plan entries.
+    var total: ScanReport.Total
+    /// The entry being checked or moved, if any.
+    var activeItem: ScanItem?
+
+    var fractionCompleted: Double {
+        totalItems == 0 ? 1 : Double(completedItems) / Double(totalItems)
+    }
+}
+
+enum CleanupEvent: Sendable {
+    case itemStarted(CleanupProgress)
+    case itemFinished(CleanupOutcome, CleanupProgress)
+    /// The current entry finished and the session waits before the next one.
+    case paused
+    /// Remaining entries are checked again, each right before its move.
+    case resumed
+    /// The current entry finishes, the rest become `cancelled`.
+    case stopping
+    /// Always the last event.
+    case finished(CleanupResult)
+}
+
 struct CleanupResult: Sendable {
+    enum Completion: String, Hashable, Sendable {
+        case completed
+        /// Stopped by the user: a partial result.
+        case stopped
+    }
+
     let planID: UUID
     let mode: CleanupMode
     /// One outcome per plan entry, in plan order.
     let outcomes: [CleanupOutcome]
+    var completion: Completion = .completed
+    /// Measured change of free space on the affected volumes, in bytes, without
+    /// purgeable space. Nil in a dry run or when it could not be measured.
+    /// Moving to the Trash frees space only once the Trash is emptied, so this is
+    /// usually close to zero. It is never mixed with the selected or moved sizes.
+    var freeSpaceChange: Int64? = nil
 
-    /// Space the entries that passed would free, as an estimate.
+    /// Dry run: space the entries that passed would free, as an estimate.
     var estimate: ScanReport.Total {
         outcomes.reduce(into: .zero) { total, outcome in
             if outcome.status == .wouldMoveToTrash { total.add(outcome.item) }
+        }
+    }
+
+    /// Sizes of the entries moved to the Trash.
+    var moved: ScanReport.Total {
+        trashed.reduce(into: .zero) { $0.add($1.item) }
+    }
+
+    var trashed: [TrashRecord] {
+        outcomes.compactMap { outcome in
+            guard case let .movedToTrash(record) = outcome.status else { return nil }
+            return record
         }
     }
 
@@ -130,6 +204,141 @@ struct CleanupResult: Sendable {
         outcomes.compactMap { outcome in
             guard case let .skipped(reason) = outcome.status else { return nil }
             return CleanupSkip(itemID: outcome.item.id, location: outcome.item.location, reason: reason)
+        }
+    }
+
+    var failed: [CleanupOutcome] {
+        outcomes.filter { if case .failed = $0.status { true } else { false } }
+    }
+}
+
+// MARK: Restore
+
+/// Raised when the wanted location is taken. Nothing is ever overwritten.
+struct RestoreConflict: Hashable, Sendable {
+    /// Why the user is asked again about the same item.
+    enum Problem: Hashable, Sendable {
+        /// The chosen name cannot be used. Nothing was tried with it.
+        case invalidName(RestoreName.Problem)
+        /// The chosen name is taken as well; `existing` is the item that has it.
+        case nameTaken
+    }
+
+    let record: TrashRecord
+    /// The item in the way: at the original location, or under the chosen name.
+    let existing: URL
+    /// Nil when the item is asked about for the first time.
+    var problem: Problem? = nil
+}
+
+/// Checks a name typed by the user. The restore checks it itself; the interface can use
+/// the same rules while typing. Names are never corrected, only accepted or refused.
+enum RestoreName {
+    enum Problem: String, Hashable, Sendable {
+        case empty
+        /// "." and "..".
+        case reserved
+        /// "/" would lead to another folder. Finder shows a stored ":" as "/".
+        case containsSeparator
+        /// Line breaks and other invisible characters, including those that reverse the
+        /// writing direction and can disguise an extension.
+        case containsControlCharacter
+        /// A space or line break at the start or end.
+        case surroundingWhitespace
+        /// More than 255 bytes in UTF-8.
+        case tooLong
+        /// The disk itself refused the name.
+        case notSupported
+    }
+
+    /// Nil when the name can be tried.
+    static func problem(in name: String) -> Problem? {
+        if name.isEmpty { return .empty }
+        if name == "." || name == ".." { return .reserved }
+        let scalars = name.unicodeScalars
+        if scalars.contains(where: { $0 == "/" || $0 == ":" }) { return .containsSeparator }
+        if scalars.contains(where: isInvisible) { return .containsControlCharacter }
+        if name.trimmingCharacters(in: .whitespacesAndNewlines) != name { return .surroundingWhitespace }
+        return name.utf8.count > 255 ? .tooLong : nil
+    }
+
+    /// Joiners inside emoji and some scripts are format characters too, and stay allowed.
+    private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .control, .lineSeparator, .paragraphSeparator: true
+        default: (0x202A...0x202E).contains(scalar.value) || (0x2066...0x2069).contains(scalar.value)
+        }
+    }
+}
+
+struct RestoreDecision: Hashable, Sendable {
+    enum Choice: Hashable, Sendable {
+        /// Restore under a free name, such as "Tool 2.dmg", next to the existing item.
+        case keepBoth
+        /// Restore under this name in the original folder. A file name with its extension,
+        /// never a path. An invalid or taken name raises the conflict again.
+        case rename(String)
+        /// Leave the item in the Trash.
+        case skip
+    }
+
+    var choice: Choice
+    /// Use the same choice for the remaining conflicts of this restore only. Has no
+    /// effect on `rename`: one name cannot be right for several items.
+    var applyToAll = false
+
+    /// The choice for the following conflicts, if any.
+    var remembered: Choice? {
+        guard applyToAll else { return nil }
+        switch choice {
+        case .keepBoth, .skip: return choice
+        case .rename: return nil
+        }
+    }
+}
+
+enum RestoreSkipReason: String, Hashable, Sendable {
+    /// No longer in the Trash, for example after the Trash was emptied.
+    case notInTrash
+    /// Something else now sits at the Trash location.
+    case identityChanged
+    /// The folder it came from no longer exists.
+    case originalFolderMissing
+    /// Another folder took its place while the user was deciding.
+    case originalFolderChanged
+    /// The disk cannot be identified, for example because it was disconnected. Says
+    /// nothing about whether the item is still in the Trash.
+    case volumeIdentityUnavailable
+    /// Another disk than the one the item was moved on.
+    case volumeIdentityChanged
+    /// The location was taken and the user chose to skip, or never gave a usable name.
+    case conflictSkipped
+    case permissionDenied
+}
+
+struct RestoreOutcome: Identifiable, Hashable, Sendable {
+    enum Status: Hashable, Sendable {
+        case restored(URL)
+        /// Restored under another name: a free one, or the one the user chose.
+        case restoredAsCopy(URL)
+        case skipped(RestoreSkipReason)
+        case failed(CleanupFailure)
+    }
+
+    let record: TrashRecord
+    let status: Status
+    var id: ScanItem.ID { record.id }
+}
+
+struct RestoreResult: Sendable {
+    let outcomes: [RestoreOutcome]
+
+    var restored: [RestoreOutcome] {
+        outcomes.filter {
+            switch $0.status {
+            case .restored, .restoredAsCopy: true
+            case .skipped, .failed: false
+            }
         }
     }
 }

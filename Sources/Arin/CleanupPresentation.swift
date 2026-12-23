@@ -20,6 +20,7 @@ extension CleanupSkipReason {
         case .permissionDenied: "Erişim izni yok"
         case .locked: "Öğe veya klasörü kilitli"
         case .readFailed: "Bilgiler okunamadı"
+        case .ownerAppRunning: "İlgili uygulama açık"
         case .cancelled: "İşlem durduruldu"
         }
     }

@@ -82,6 +82,10 @@ struct ScanItem: Identifiable, Hashable, Sendable {
     let modified: Date?
     let risk: ScanRisk
     let reason: ScanReason
+    /// Taken during the scan. Cleanup compares it, so any change after the scan,
+    /// even one that keeps the size and date, is caught. Nil for sample data and
+    /// when part of the item could not be read.
+    var fingerprint: ItemFingerprint? = nil
 
     /// False when its disk could not be identified. It is listed with its size, but it
     /// cannot be selected and is in no total, whatever its risk.

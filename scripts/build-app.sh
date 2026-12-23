@@ -16,11 +16,17 @@ if [[ -n "$notary" && "$identity" == "-" ]]; then
   exit 1
 fi
 
-app="dist/Arın.app"
+# Assemble and sign outside the project folder: sync services (such as iCloud
+# Desktop & Documents) can add Finder metadata to bundles at any time, which
+# codesign rejects. The signed bundle is copied to dist/ at the end.
+stage="$(mktemp -d "${TMPDIR:-/tmp}/arin-build.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+app="$stage/Arın.app"
 zip="dist/Arin.zip"
 assets="$app/Contents/Resources"
 iconset=".build/Arin.iconset"
-rm -rf "$app" "$zip" "$zip.sha256" dist/Arin-local.zip
+rm -rf "dist/Arın.app" "$zip" "$zip.sha256" dist/Arin-local.zip
+mkdir -p dist
 mkdir -p "$app/Contents/MacOS" "$assets" "$iconset"
 xcrun swiftc Sources/Arin/Brand.swift scripts/Icon.swift -o .build/icon
 .build/icon
@@ -73,3 +79,6 @@ if [[ -n "$notary" ]]; then
 fi
 (cd dist && shasum -a 256 "$(basename "$zip")" > "$(basename "$zip").sha256")
 cat "$zip.sha256"
+# A copy for running locally. The zip above holds the clean signed bundle.
+ditto --norsrc --noextattr "$app" "dist/Arın.app"
+codesign --verify "dist/Arın.app"
