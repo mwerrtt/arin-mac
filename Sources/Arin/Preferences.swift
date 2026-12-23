@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct Preferences: View {
+    @ObservedObject var scan: Inspection
+    @State private var privacy = false
     @Environment(\.dismiss) private var dismiss
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage("motion") private var motion = Motion.lively
@@ -34,6 +36,10 @@ struct Preferences: View {
                 VStack(alignment: .leading) {
                     tab("Görünüm", "paintbrush", false)
                     tab("Bız", "sparkles", true)
+                    Button { privacy = true } label: {
+                        Label("Gizlilik ve güvenlik", systemImage: "hand.raised")
+                            .font(.body.weight(.medium)).padding(10)
+                    }.buttonStyle(.plain)
                     Spacer()
                 }.padding(14).frame(width: 168).background(.thinMaterial)
                 Divider()
@@ -74,6 +80,7 @@ struct Preferences: View {
                 }.padding(24).toggleStyle(.switch).frame(maxWidth: .infinity, alignment: .leading)
             }
         }.frame(width: 660, height: 528).preferredColorScheme(appearance.scheme)
+        .sheet(isPresented: $privacy) { PrivacyCenter(scan: scan) }
     }
 
     private func tab(_ title: String, _ icon: String, _ bee: Bool) -> some View {

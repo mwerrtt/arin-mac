@@ -12,7 +12,8 @@ struct Home: View {
     @State private var initialFolder: URL?
     @State private var volume: Volume?
     @State private var failed = false
-    @StateObject private var scan = Inspection()
+    @ObservedObject var scan: Inspection
+    @State private var privacy = false
     @State private var setup = false
     @State private var section: Design?
     @State private var design: Design?
@@ -69,6 +70,7 @@ struct Home: View {
         .onAppear {
             welcome = !didWelcome && !ScanProbe.isRequested && !MapProbe.isRequested
         }
+        .sheet(isPresented: $privacy) { PrivacyCenter(scan: scan) }
         .sheet(isPresented: $welcome) {
             BeeWelcome { url in
                 initialFolder = url
@@ -107,6 +109,10 @@ struct Home: View {
             Picker("Mod", selection: $mode) {
                 ForEach(Mode.allCases, id: \.self) { Text($0.title) }
             }.labelsHidden().pickerStyle(.segmented).controlSize(.large).fixedSize()
+            Button { privacy = true } label: {
+                Image(systemName: "hand.raised").font(.system(size: 20, weight: .medium))
+                    .frame(width: 36, height: 36)
+            }.buttonStyle(.plain).help("Gizlilik Merkezi").accessibilityLabel("Gizlilik Merkezi")
             Button { settings = true } label: {
                 Image(systemName: "gearshape").font(.system(size: 21, weight: .medium))
                     .frame(width: 36, height: 36)

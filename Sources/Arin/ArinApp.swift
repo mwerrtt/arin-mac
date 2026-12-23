@@ -4,6 +4,7 @@ import SwiftUI
 struct ArinApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @AppStorage("appearance") private var appearance = Appearance.system
+    @StateObject private var scan = Inspection()
     @State private var settings = false
 
     #if ARIN_TEST_CENTER
@@ -47,8 +48,8 @@ struct ArinApp: App {
     }
 
     private var home: some View {
-        Home(settings: $settings)
-            .sheet(isPresented: $settings) { Preferences() }
+        Home(settings: $settings, scan: scan)
+            .sheet(isPresented: $settings) { Preferences(scan: scan) }
             .preferredColorScheme(appearance.scheme)
     }
 }
