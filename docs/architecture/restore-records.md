@@ -32,6 +32,12 @@ accessDenied ──▶ expiredUnverified   (kapalı; yalnız 4.2'deki süre etki
 
 `pending` doğrudan `accessDenied`, `volumeOffline` ve `notInTrash` durumuna da geçebilir. `accessDenied` ile `volumeOffline` birbirine dönebilir.
 
+### Disk ve depo durumu
+
+- **Özet:** `RestoreMonitor.overview()` disk başına açık kayıt sayılarını, bağlantı durumunu ve depo durumunu verir. Kayıt, dosya adı veya yol içermez; yazdırıldığında disk adı ve UUID'si de görünmez.
+- **Bilinmeyen sıfır değildir:** Depo okunamıyorsa ya da hasarlı veya açılamayan kayıt varsa sayı `nil` olur.
+- **Bildirim:** `updates()` önce güncel özeti, sonra yalnız gerçek değişiklikleri gönderir. `VolumeEvents` ve deponun kendi bildirimlerini kullanır; belirli aralıklarla yoklama yapmaz. Disk bağlandığında geri alma başlamaz.
+
 ## 2. İlk tasarıma göre üç düzeltme
 
 1. **Parmak izi taşımadan sonra alınır.** Ölçüldü: taşıma dosya numarasını ve değişiklik tarihini korur ama öğenin durum değişikliği zamanını (`ctime`) yeniler. `ctime` parmak izinin parçasıdır. Taşımadan önceki değerle karşılaştırılsaydı her öğe "Çöp Sepeti'ndeyken değişti" görünürdü.
