@@ -95,7 +95,7 @@ struct CleanupReview: View {
                             detail = nil
                         }.disabled(!consent).buttonStyle(.borderedProminent)
                     }
-                    if !scan.sample { FileActions(item: item, roots: scan.request.roots + scan.request.projects) }
+                    if !scan.sample { FileActions(item: item, roots: scan.request.roots + scan.request.projects, logAccess: scan.logAccess) }
                     Button("Koruma listesine ekle", systemImage: "shield") {
                         scan.protect(item)
                         dismiss()

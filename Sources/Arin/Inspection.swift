@@ -13,6 +13,18 @@ final class Inspection: ObservableObject {
     private var selectable = Set<ScanItem.ID>()
     @Published private(set) var protectedPaths: [URL] = []
     @Published private(set) var samplePaths: [URL] = []
+    @Published private(set) var accessEvents: [AccessEntry] = []
+
+    func logAccess(_ event: AccessEvent) {
+        accessEvents = Array(([AccessEntry(event: event)] + accessEvents).prefix(50))
+    }
+    func clearAccessLog() { accessEvents = [] }
+    func forgetScan() {
+        guard session == nil, !sample else { return }
+        reset()
+        logAccess(.forget)
+    }
+
     private var reader: Task<Void, Never>?
 
     func start(_ input: ScanRequest, sample: Bool) {
@@ -22,6 +34,7 @@ final class Inspection: ObservableObject {
         reset()
         self.request = request
         self.sample = sample
+        if !sample { logAccess(.scan) }
         let engine: any ScanEngine = sample ? SampleScanEngine() : FileScanEngine()
         let current = engine.start(request)
         session = current
@@ -36,6 +49,7 @@ final class Inspection: ObservableObject {
                 case .finished(let result):
                     self.session = nil
                     self.report = result
+                    if !self.sample { self.logAccess(.finished) }
                     if result.completion == .completed {
                         let items = ScanReport.countable(result.items).filter { !self.isProtected($0) }
                         self.selectable = Set(items.map(\.id))

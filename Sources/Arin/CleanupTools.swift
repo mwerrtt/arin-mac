@@ -32,6 +32,7 @@ struct SessionProtection: View {
 struct FileActions: View {
     let item: ScanItem
     let roots: [URL]
+    let logAccess: (AccessEvent) -> Void
     @State private var preview: URL?
     @State private var grants: [URL] = []
     @State private var error = false
@@ -41,10 +42,11 @@ struct FileActions: View {
             Button("Finder’da göster") {
                 guard open() else { return }
                 NSWorkspace.shared.activateFileViewerSelecting([item.location])
+                logAccess(.finder)
                 release()
             }
             Button("Quick Look") {
-                if open() { preview = item.location }
+                if open() { logAccess(.preview); preview = item.location }
             }.disabled(preview != nil)
         }
         .quickLookPreview($preview)
