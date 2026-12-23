@@ -164,6 +164,10 @@ enum HistoryError: Error, Equatable {
     /// The history is no longer shown, but something is left. Nothing is saved until
     /// `HistoryStore.retry()` or the next launch has finished it.
     case deletionIncomplete(Set<HistoryRemainder>)
+    /// A cleanup is still running, so its history cannot be deleted.
+    case cleanupRunning
+    /// Tickets are affected and the user has not agreed to that yet.
+    case ticketConsentRequired
 }
 
 enum HistoryRetention {
