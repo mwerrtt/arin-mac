@@ -80,6 +80,9 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
     let original: String
     /// Lasting access to the original folder. Nil while the app has no such permission.
     var folderBookmark: Data?
+    /// The original folder itself, recorded before the move. Tells it from another one
+    /// made at the same place later. Nil when it could not be read.
+    let folderIdentity: FileIdentity?
     let createdAt: Date
     private(set) var state: State
     private(set) var trashed: Trashed?
@@ -93,7 +96,7 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
 
     /// A new ticket is pending. Save it before the move starts.
     init(id: UUID = UUID(), runID: UUID, itemID: UUID, kind: Kind, identity: FileIdentity,
-         original: String, folderBookmark: Data? = nil, at date: Date) {
+         original: String, folderBookmark: Data? = nil, folderIdentity: FileIdentity? = nil, at date: Date) {
         self.id = id
         self.runID = runID
         self.itemID = itemID
@@ -101,6 +104,7 @@ struct RestoreTicket: Codable, Identifiable, Hashable, Sendable {
         self.identity = identity
         self.original = original
         self.folderBookmark = folderBookmark
+        self.folderIdentity = folderIdentity
         createdAt = date
         state = .pending
         checkedAt = date
