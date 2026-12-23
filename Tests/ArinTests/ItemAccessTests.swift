@@ -62,6 +62,24 @@ final class ItemAccessTests: XCTestCase {
         XCTAssertTrue(scopes.isBalanced, "Nothing stays open after a refusal", line: line)
     }
 
+    /// The same disk gets another device number when it is connected again.
+    func testDiskThatWasConnectedAgain() async throws {
+        guard case let .success(entry) = ScanEntry.read(file) else { return XCTFail("Okunamadı") }
+        func before(_ id: String) -> ItemTarget {
+            ItemTarget(ScanItem(id: .init(id), location: file, volume: .identified("disk"), parentID: nil, category: .largeFile,
+                                logicalSize: 1, allocatedSize: 1, modified: nil, risk: .review, reason: .largeFile))
+        }
+        let known = before("999999:\(entry.inode)")
+        for purpose in [ItemAccess.Purpose.reveal, .preview] { try await open(known, for: purpose).close() }
+        await assertRefused(.changed, before("999999:\(entry.inode + 1)"))
+        await assertRefused(.changed, before("999999"))
+        // Another disk with the same number stays refused.
+        disk.become("other")
+        await assertRefused(.volumeIdentityChanged, known)
+        disk.become(nil)
+        await assertRefused(.volumeIdentityUnavailable, known)
+    }
+
     func testAccessLastsUntilClosed() async throws {
         let access = try await open(try target())
         XCTAssertEqual(access.url, file)
