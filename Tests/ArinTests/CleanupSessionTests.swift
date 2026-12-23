@@ -129,7 +129,7 @@ final class CleanupSessionTests: XCTestCase {
 
     func testOnlyTheItemWithAnUncertainDiskStaysInPlace() async throws {
         let report = await FileScanEngine(volumes: Disks()).start(request).report
-        let plan = try await CleanupPlanner(request: request, volumes: Disks())
+        let plan = try await CleanupPlanner(request: request, volumes: Disks(), apps: Apps())
             .plan(report, selection: Set(ScanReport.countable(report.items).map(\.id)))
         XCTAssertEqual(plan.entries.count, 5)
         // Swapped while its content is measured: the first answer is still right.
@@ -144,7 +144,7 @@ final class CleanupSessionTests: XCTestCase {
 
     func testItemWithoutDiskIdentityIsNeverMoved() async throws {
         let report = await FileScanEngine(volumes: Disks()).start(request).report
-        let plan = try await CleanupPlanner(request: request, volumes: Disks())
+        let plan = try await CleanupPlanner(request: request, volumes: Disks(), apps: Apps())
             .plan(report, selection: Set(ScanReport.countable(report.items).map(\.id)))
         for answer in [nil, "", " "] as [String?] {
             let session = CleanupSession(plan: plan, request: request, mode: .moveToTrash, apps: Apps(),
