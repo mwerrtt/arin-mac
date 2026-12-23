@@ -142,10 +142,10 @@ Not: Çöp Sepeti'ne taşımak alan açmaz. Kavanoz, kullanıcı Çöp Sepeti'ni
 - **Özetler:** Yol, dosya adı veya kullanıcı adı yok; yalnız kategori, neden, boyut ve durum kodları.
 - **Geri alma deposu:** Şifreli. Geçmiş silindiğinde depo, Keychain anahtarı ve yer imleri birlikte silinir.
 - **"Geçmişi sil":** Hem özetleri hem biletleri siler. Çöp Sepeti'ndeki öğeler yerinde kalır, ama artık Arın'dan geri alınamaz. Onay penceresi bunu açıkça belirtir; Finder'daki "Geri Koy" bundan etkilenmez.
-- **Belirli bir dönemi silme:** `previewDeletion(of:)` son 24 saat, 7 gün, 30 gün veya tüm geçmiş için etkilenecek özet, ölçüm ve geri alma kayıtlarını sayar ve kapsamı o anda sabitler. `delete(_:givesUpRestoring:)` yalnız bu kapsamı siler; önizlemeden sonra oluşan kayıtlar tarihleri ne olursa olsun kalır. Açık geri alma kaydı etkileniyorsa ayrı onay zorunludur. Kapsam silmeden önce diske yazılır; yarım kalırsa açılışta aynı kapsam tamamlanır.
-- **Dönemin tarihi:** Özet, temizliğin başlangıcına göre seçilir ve geri alma kayıtlarını birlikte götürür. Özeti olmayan kaydın kendi tarihi geçerlidir. Ölçümler tek tek değerlendirilir. Tarihi okunamayan (hasarlı veya anahtarı olmayan) kayıtlar yalnız "tüm geçmiş" seçilince silinir.
 - **Günlükler ve hata raporları:** Yollar `~/…/<kategori>` biçiminde maskelenir. Ağ yok, telemetri yok, dışa aktarma yok.
 - **Testler:** Yalnız geçici dizinde sentetik veri kullanılır. Kullanıcının gerçek Çöp Sepeti ve Keychain'i otomatik testlerde kullanılmaz; Keychain için sahte bir anahtar sağlayıcı kullanılır.
+- **Belirli bir dönemi silme:** `previewDeletion(of:)` son 24 saat, 7 gün, 30 gün veya tüm geçmiş için etkilenecek özet, ölçüm ve geri alma kayıtlarını sayar ve kapsamı o anda sabitler. `delete(_:givesUpRestoring:)` yalnız bu kapsamı siler; önizlemeden sonra oluşan kayıtlar tarihleri ne olursa olsun kalır. Açık geri alma kaydı etkileniyorsa ayrı onay zorunludur. Kapsam silmeden önce diske yazılır; yarım kalırsa açılışta aynı kapsam tamamlanır.
+- **Dönemin tarihi:** Özet, temizliğin başlangıcına göre seçilir ve geri alma kayıtlarını birlikte götürür. Özeti olmayan kaydın kendi tarihi geçerlidir. Ölçümler tek tek değerlendirilir. Tarihi okunamayan (hasarlı veya anahtarı olmayan) kayıtlar yalnız "tüm geçmiş" seçilince silinir.
 
 ## 9. Arayüz için API taslağı
 
