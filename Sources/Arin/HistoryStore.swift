@@ -49,6 +49,25 @@ actor HistoryStore {
         return Array(document.runs.reversed().prefix(max(0, limit)))
     }
 
+    /// The last completed cleanup of exactly these disks, for a comparison. Stopped and
+    /// interrupted ones are partial and left out, and so are cleanups that involved another
+    /// disk as well: their figures cannot be split by disk.
+    /// - Parameters:
+    ///   - volumeIDs: Volume UUIDs, in any order. Nil when one of them is blank.
+    ///   - run: The cleanup to compare with, which is never its own predecessor. Leave it
+    ///     out for a dry run, which is not in the history.
+    func previousCompleted(on volumeIDs: [String], before run: HistoryRun.ID? = nil) -> HistoryRun? {
+        load()
+        let wanted = Set(volumeIDs)
+        guard !wanted.isEmpty, wanted.allSatisfy(FileIdentity.isUsable) else { return nil }
+        var earlier = document.runs[...]
+        if let run {
+            guard let index = earlier.firstIndex(where: { $0.id == run }) else { return nil }
+            earlier = earlier[..<index]
+        }
+        return earlier.last { $0.state == .completed && Set($0.volumes) == wanted }
+    }
+
     /// Today's measurements of a volume, or nil when there are none yet.
     func today(on volumeID: String) -> VolumeDay? {
         load()
