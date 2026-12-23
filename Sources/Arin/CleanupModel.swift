@@ -117,7 +117,19 @@ struct TrashRecord: Identifiable, Hashable, Sendable {
     /// Where it is in the Trash. macOS renames it there if the name is taken.
     let trashed: URL
     let movedAt: Date
+    /// The folder it came from, identified before the move. A path alone does not tell
+    /// that folder from another one made at the same place later.
+    let folder: FolderPlace
+    /// Its state in the Trash, taken right after the move. Nil when it could not be read;
+    /// then nobody can tell whether it was changed there, and it is not restored.
+    let fingerprint: ItemFingerprint?
     var id: ScanItem.ID { item.id }
+}
+
+extension ScanItem {
+    /// The item's number on its disk. Unlike the device number in `id`, it stays the same
+    /// when the disk is connected again. Means nothing without the disk's UUID, `volume`.
+    var fileNumber: UInt64? { id.rawValue.split(separator: ":").last.flatMap { UInt64($0) } }
 }
 
 struct CleanupOutcome: Identifiable, Hashable, Sendable {
@@ -231,6 +243,15 @@ struct RestoreConflict: Hashable, Sendable {
     var problem: Problem? = nil
 }
 
+/// Raised when another folder is at the original place, on the original disk. The item goes
+/// there only if the user agrees to exactly this folder, and for this one item only: the
+/// answer is not remembered. The default answer is no.
+struct RestoreFolderQuestion: Hashable, Sendable {
+    let record: TrashRecord
+    /// `previous` is the folder it came from, `selected` the one that is there now.
+    let comparison: FolderComparison
+}
+
 /// Checks a name typed by the user. The restore checks it itself; the interface can use
 /// the same rules while typing. Names are never corrected, only accepted or refused.
 enum RestoreName {
@@ -302,9 +323,15 @@ enum RestoreSkipReason: String, Hashable, Sendable {
     case notInTrash
     /// Something else now sits at the Trash location.
     case identityChanged
+    /// The same item, but it or something inside it was changed after the move.
+    case modified
+    /// Its state was not recorded after the move, so a change could not be noticed.
+    case fingerprintUnavailable
     /// The folder it came from no longer exists.
     case originalFolderMissing
-    /// Another folder took its place while the user was deciding.
+    /// Another folder took its place, or the path now leads somewhere else through a link.
+    /// Also when the user did not agree to a recreated folder, or when it changed again
+    /// after the answer.
     case originalFolderChanged
     /// The disk cannot be identified, for example because it was disconnected. Says
     /// nothing about whether the item is still in the Trash.

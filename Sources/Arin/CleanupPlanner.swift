@@ -112,6 +112,7 @@ final class CleanupSession: Identifiable, Sendable {
         var checks = CleanupValidator(request: request, apps: apps)
         checks.volumes = volumes
         let validator = checks
+        let folders = FolderAuthorizer(volumes: volumes)
         task = Task.detached(priority: .utility) {
             let access = CleanupAccess.start(request)
             defer { CleanupAccess.stop(access) }
@@ -129,7 +130,7 @@ final class CleanupSession: Identifiable, Sendable {
                 } else {
                     progress.activeItem = entry.item
                     continuation.yield(.itemStarted(progress))
-                    status = Self.perform(entry, mode: mode, validator: validator, trash: trash)
+                    status = await Self.perform(entry, mode: mode, validator: validator, folders: folders, trash: trash)
                 }
                 let outcome = CleanupOutcome(item: entry.item, status: status)
                 outcomes.append(outcome)
@@ -160,10 +161,15 @@ final class CleanupSession: Identifiable, Sendable {
     func stop() async { await control.stop() }
 
     private static func perform(_ entry: CleanupEntry, mode: CleanupMode, validator: CleanupValidator,
-                                trash: any TrashService) -> CleanupOutcome.Status {
+                                folders: FolderAuthorizer, trash: any TrashService) async -> CleanupOutcome.Status {
+        // Before the final check, so that nothing comes between that check and the move. If
+        // the folder is replaced in between, a restore finds another folder and asks.
+        let folder = await folders.place(of: entry.item.location.deletingLastPathComponent())
         if let reason = validator.check(entry.item, expected: entry.fingerprint).reason {
             return .skipped(reason)
         }
+        // Without it, a restore could not tell the folder from another one at its place.
+        guard let folder else { return .skipped(.readFailed) }
         switch mode {
         case .dryRun:
             return .wouldMoveToTrash
@@ -171,7 +177,8 @@ final class CleanupSession: Identifiable, Sendable {
             do {
                 let trashed = try trash.moveToTrash(entry.item.location)
                 return .movedToTrash(TrashRecord(item: entry.item, original: entry.item.location,
-                                                 trashed: trashed, movedAt: Date()))
+                                                 trashed: trashed, movedAt: Date(), folder: folder,
+                                                 fingerprint: try? ItemFingerprint.ofTrashed(trashed).get()))
             } catch {
                 // Never fall back to deleting: the item stays where it is.
                 return .failed(CleanupFailure(error))

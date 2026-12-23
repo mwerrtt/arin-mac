@@ -304,14 +304,22 @@ Depo, kayıt düzeni ve yazma akışı üç durumda da aynıdır. B ve C'de Tam 
 Çakışma veya klasör onayı penceresi dakikalarca açık kalabilir. Beklemeden önceki denetim artık bir şey kanıtlamaz. Kullanıcının yanıtından sonra sıra şöyledir:
 
 1. `restoreStartedAt` güvenli yazılır (bölüm 6.1). Yazılamazsa geri alma başlamaz.
-2. Kaynak öğe: Çöp Sepeti'ndeki yolda hâlâ aynı disk UUID'si ve dosya numarası.
+2. Kaynak öğe: Çöp Sepeti'ndeki yolda hâlâ aynı disk UUID'si, dosya numarası ve taşımadan sonraki parmak izi.
 3. Disk: Hem kaynağın hem hedefin UUID'si yeniden sorulur.
 4. Hedef klasör: Beklemeden önce doğrulanan veya onaylanan klasörün aynısı.
 5. `RENAME_EXCL` ile, üzerine yazmadan taşınır.
 
 Biri tutmazsa taşıma yapılmaz. Yol bulunamadığında önce disk sorulur: disk gittiyse "Çöp Sepeti'nde yok" denmez. "Tümüne uygula" yalnız çakışma sorusunu atlar, bu denetimleri atlamaz.
 
-[PR #8](https://github.com/mwerrtt/arin-mac/pull/8) 2.–5. adımları oturum içi geri alma için uyguluyor. #8'deki `TrashRecord` özgün klasörün taşıma anındaki kimliğini tutmadığı için, taşıma ile geri alma arasında yeniden oluşturulmuş klasör orada henüz fark edilmiyor. Bunu bağlama PR'ındaki `folderIdentity` kapatacak; o zamana kadar geri alma arayüze bağlanmaz.
+Oturum içi geri alma 2.–5. adımları **her denemeden önce** uygular; ilk deneme de buna dahildir:
+
+- `TrashRecord.folder`, özgün klasörün taşımadan önce alınan yeri ve kimliğidir. Alınamazsa öğe taşınmaz.
+- Klasörü `FolderAuthorizer` karşılaştırır. Yeniden oluşturulmuş klasör `confirmFolder` ile öğe başına sorulur; yanıt verecek bir arayüz yoksa yanıt "hayır"dır.
+- Taşıma, doğrulanan klasör açık tutularak onun içine yapılır. Yolun bir parçası bu arada bağlantıya dönüşse de öğe başka yere gitmez.
+- Aygıt numarası karşılaştırılmaz: aynı disk yeniden takılınca değişir. Disk UUID'siyle, öğe dosya numarasıyla tanınır; Çöp Sepeti'ndeki parmak izi de aygıt numarası içermez.
+- Parmak izi farklıysa `modified`, hiç alınamamışsa `fingerprintUnavailable` döner ve öğe Çöp Sepeti'nde kalır.
+
+1. adım ve kalıcı kayıtlardan (`RestoreTicket`) geri alma, bağlama PR'ındadır.
 
 ## 8. Harici diskler
 
@@ -467,7 +475,7 @@ Oturum sürerken: "Temizlik sürüyor, ama geçmiş özeti güncellenemedi. Sonr
 | G81 | `pending` yazıldıktan sonra alt klasörde dosya eklendi, silindi veya değişti | `modified`, taşınmaz, kayıt silinir, diğer öğeler sürer | D |
 | G82 | Aynı anda alt klasördeki dosya aynı boyutla yeniden yazıldı, değişiklik tarihi geri alındı | Durum değişikliği zamanıyla yakalanır, taşınmaz | D |
 | G83 | `pending` yazıldıktan sonra sahip uygulama açıldı | `ownerAppRunning`, taşınmaz | D |
-| G84 | Çakışma kararı beklenirken Çöp Sepeti'ndeki öğe değiştirildi veya silindi | Taşınmaz: `identityChanged` / `notInTrash` | #8, D |
+| G84 | Çakışma kararı beklenirken Çöp Sepeti'ndeki öğe değiştirildi veya silindi | Taşınmaz: `identityChanged` / `modified` / `notInTrash` | #8, D |
 | G85 | Karar beklenirken disk değişti veya çıkarıldı | Taşınmaz: `volumeIdentityChanged` / `volumeIdentityUnavailable`; "Çöp Sepeti'nde yok" denmez | #8, D, H |
 | G86 | Karar beklenirken hedef klasör değiştirildi veya silindi | Taşınmaz: `originalFolderChanged` / `originalFolderMissing`; yeni klasöre bir şey yazılmaz | #8, D |
 | G87 | "Tümüne uygula" sonrası disk değişti | Kalan öğelerin hepsi yeniden denetlenir, taşınmaz | #8, D |
