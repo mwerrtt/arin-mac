@@ -259,13 +259,16 @@ struct RestoreConflict: Hashable, Sendable {
         /// Nil for a folder: adding up its content could take long.
         let size: Int64?
         let modified: Date
+        /// Exactly this item, for Finder and Quick Look.
+        let target: ItemTarget
     }
 
     /// Looks at the disk now, off the main thread. Nil when nothing readable is there.
-    func readExisting() async -> Existing? {
+    func readExisting(volumes: any VolumeIdentifying = SystemVolumeIdentity()) async -> Existing? {
         guard case let .success(entry) = ScanEntry.read(existing) else { return nil }
         return Existing(isDirectory: entry.isDirectory, size: entry.isRegularFile ? entry.logicalSize : nil,
-                        modified: entry.modified)
+                        modified: entry.modified,
+                        target: ItemTarget(entry, volume: ScanVolume(volumes.volumeID(of: existing))))
     }
 }
 

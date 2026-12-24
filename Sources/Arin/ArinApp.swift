@@ -52,7 +52,7 @@ struct ArinApp: App {
             }
         }
         Window("Geri Alma Merkezi", id: "restore") {
-            RestoreHome(live: restore, example: example, showsExample: $showsExample).preferredColorScheme(appearance.scheme)
+            RestoreHome(live: restore, example: example, showsExample: $showsExample, logAccess: scan.logAccess).preferredColorScheme(appearance.scheme)
         }
         .defaultSize(width: 990, height: 680)
         .windowResizability(.contentMinSize)

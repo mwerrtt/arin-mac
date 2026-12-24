@@ -118,6 +118,75 @@ final class RestoreModelTests: RestoreTestCase {
         XCTAssertEqual(model.results[tool]?.title, "Yeni adla geri alındı")
     }
 
+    /// Both items of a conflict can be looked at, and only exactly these.
+    func testLooksAtBothItemsOfAConflict() async throws {
+        let scopes = Scopes(), disk = Disk()
+        let model = try await model(store(), access: scopes, restorer: TrashRestorer(volumes: disk))
+        func refused(_ side: RestoreModel.Side, _ expected: ItemAccess.Refusal, line: UInt = #line) async {
+            for purpose in [ItemAccess.Purpose.reveal, .preview] {
+                do {
+                    _ = try await model.look(at: side, for: purpose)
+                    XCTFail("Reddedilmeliydi", line: line)
+                } catch { XCTAssertEqual(error as? ItemAccess.Refusal, expected, line: line) }
+            }
+        }
+        await refused(.trashed, .missing)
+        let taken = url("Work/Downloads/Tool.dmg"), trashed = trashFolder.appending(path: "Tool.dmg")
+        try write("Work/Downloads/Tool.dmg", 5, byte: 9)
+        await model.refresh()
+        model.selected = [try id(model)]
+        model.begin()
+        await wait(model, for: .conflict)
+        for _ in 0..<200 where model.existing == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        for purpose in [ItemAccess.Purpose.reveal, .preview] {
+            let existing = try await model.look(at: .existing, for: purpose), other = try await model.look(at: .trashed, for: purpose)
+            XCTAssertEqual(try Data(contentsOf: existing.url).count, 5)
+            XCTAssertEqual(try Data(contentsOf: other.url).count, 2_500)
+            existing.close()
+            other.close()
+        }
+        XCTAssertEqual(model.stage, .conflict, "Looking is no answer")
+
+        // Another disk at the same place.
+        disk.become { _ in UUID().uuidString }
+        await refused(.existing, .volumeIdentityChanged)
+        await refused(.trashed, .volumeIdentityChanged)
+        disk.become { SystemVolumeIdentity().volumeID(of: $0) }
+        // Other items under the same names. The old ones stay, so that no number is used again.
+        for item in [taken, trashed] {
+            try FileManager.default.moveItem(at: item, to: item.appendingPathExtension("eski"))
+            try Data([1]).write(to: item)
+        }
+        await refused(.existing, .changed)
+        await refused(.trashed, .changed)
+        await model.stopAndWait()
+        await wait(model, for: .result)
+        await refused(.existing, .missing)
+        XCTAssertEqual(scopes.stillOpen, [])
+    }
+
+    /// The next conflict never starts with the item of the one before.
+    func testNextConflictForgetsTheItemBefore() async throws {
+        let model = try await model(store())
+        try write("Work/Downloads/Tool.dmg", 5)
+        try write("Work/Library/Caches/com.example.video/v.cache", 5)
+        await model.refresh()
+        selectAll(model)
+        var atStart: [Bool] = []
+        let watch = model.$stage.sink { if $0 == .conflict { atStart.append(model.existing == nil) } }
+        defer { watch.cancel() }
+        model.begin()
+        for count in 1...2 {
+            for _ in 0..<1_000 where atStart.count < count || model.existing == nil { try? await Task.sleep(for: .milliseconds(5)) }
+            guard case let .conflict(conflict) = model.question?.kind else { return XCTFail("Asks about the name") }
+            XCTAssertEqual(model.existing?.target.location, conflict.existing)
+            model.draft.choice = .skip
+            await model.decide()
+        }
+        await wait(model, for: .result)
+        XCTAssertEqual(atStart, [true, true])
+    }
+
     func testStopLeavesTheRestAndRetryBringsThemBack() async throws {
         let model = try await model(store())
         try write("Work/Downloads/Tool.dmg", 5)
@@ -235,6 +304,9 @@ final class RestoreModelTests: RestoreTestCase {
         XCTAssertEqual(Set(RestoreSkipReason.allCases.map(\.title)).count, RestoreSkipReason.allCases.count)
         XCTAssertEqual(Set(RestoreSkipReason.allCases.map(\.detail)).count, RestoreSkipReason.allCases.count)
         for reason in RestoreSkipReason.allCases { XCTAssertFalse(reason.detail.contains("silindi"), reason.rawValue) }
+        let refusals: [ItemAccess.Refusal] = [.missing, .changed, .permissionDenied, .unreadable, .volumeIdentityUnavailable,
+                                              .volumeIdentityChanged, .notDownloaded]
+        XCTAssertEqual(Set(refusals.map(\.message)).count, refusals.count)
         XCTAssertEqual(Set(FolderComparison.Result.allCases.map(\.message)).count, FolderComparison.Result.allCases.count)
     }
 }

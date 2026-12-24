@@ -131,6 +131,21 @@ extension RestoreName.Problem {
     }
 }
 
+extension ItemAccess.Refusal {
+    /// Why an item is not shown in Finder or Quick Look.
+    var message: String {
+        switch self {
+        case .missing: "Öğe artık bu konumda değil."
+        case .changed: "Bu konumda artık başka bir öğe var."
+        case .permissionDenied: "Bu öğeye erişim izni yok."
+        case .unreadable: "Öğe okunamadı."
+        case .volumeIdentityUnavailable: "Öğenin diski bağlı değil veya kimliği doğrulanamadı."
+        case .volumeIdentityChanged: "Bu konumda başka bir disk var."
+        case .notDownloaded: "Öğe yalnızca iCloud’da. Önizleme indirmeyi başlatacağı için açılmadı; Finder’da gösterebilirsin."
+        }
+    }
+}
+
 extension FolderComparison.Result {
     /// Why the chosen folder was not used.
     var message: String {

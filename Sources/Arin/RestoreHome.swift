@@ -5,10 +5,11 @@ struct RestoreHome: View {
     @ObservedObject var live: RestoreModel
     @ObservedObject var example: RestoreDemo
     @Binding var showsExample: Bool
+    let logAccess: (AccessEvent) -> Void
 
     var body: some View {
         Group {
-            if showsExample { RestoreCenter(model: example) } else { RestoreLiveCenter(model: live) }
+            if showsExample { RestoreCenter(model: example) } else { RestoreLiveCenter(model: live, logAccess: logAccess) }
         }.safeAreaInset(edge: .top, spacing: 0) {
             Picker("Kaynak", selection: $showsExample) {
                 Text("Bu Mac").tag(false)
@@ -20,6 +21,7 @@ struct RestoreHome: View {
 
 struct RestoreLiveCenter: View {
     @ObservedObject var model: RestoreModel
+    let logAccess: (AccessEvent) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var detail: RestoreListing?
@@ -230,11 +232,11 @@ struct RestoreLiveCenter: View {
             HStack(spacing: 14) {
                 card("Yerinde duran öğe", "folder", conflict.existing.lastPathComponent, model.existing.map {
                     ($0.isDirectory ? "Klasör" : $0.size.map(Volume.format) ?? "") + " · " + Self.date($0.modified)
-                } ?? "Bilgileri okunamadı")
+                } ?? "Bilgileri okunamadı") { if model.existing != nil { actions(.existing) } }
                 card("Çöp Sepeti’ndeki öğe", "trash", original.lastPathComponent,
                      (listing?.item.summary.map { Volume.format($0.logicalSize) } ?? "Boyut bilinmiyor")
-                        + " · Taşındı: " + Self.date(conflict.record.movedAt))
-            }
+                        + " · Taşındı: " + Self.date(conflict.record.movedAt)) { actions(.trashed) }
+            }.id(model.question?.id)
             switch conflict.problem {
             case .nameTaken: Text("Bu ad da kullanılıyor. Başka bir ad seç.").foregroundStyle(.orange)
             case let .invalidName(problem): Text(problem.message).foregroundStyle(.orange)
@@ -259,6 +261,12 @@ struct RestoreLiveCenter: View {
         }
     }
 
+    private func actions(_ side: RestoreModel.Side) -> some View {
+        FileActions(open: { try await model.look(at: side, for: $0) }, logAccess: logAccess) {
+            ($0 as? ItemAccess.Refusal ?? .unreadable).message
+        }
+    }
+
     private func folder(_ question: RestoreFolderQuestion) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
@@ -271,11 +279,13 @@ struct RestoreLiveCenter: View {
         }
     }
 
-    private func card(_ title: String, _ icon: String, _ name: String, _ text: String) -> some View {
+    private func card(_ title: String, _ icon: String, _ name: String, _ text: String,
+                      @ViewBuilder actions: () -> some View = { EmptyView() }) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(title, systemImage: icon).foregroundStyle(.secondary)
             Text(name).font(.title3.bold()).lineLimit(2).truncationMode(.middle)
             Text(text).lineLimit(2).truncationMode(.middle)
+            actions()
         }.frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading).padding(18)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
     }

@@ -525,5 +525,6 @@ Gerçek taşıma, 1–4 tamamlanıp test hesabında doğrulanmadan yayımlanan s
 - Denetim uygulama açılırken, pencere açılınca, disk veya kayıtlar değişince ve bir öğe yeniden denenmeden önce çalışır.
 - **Gerçek geri alma tek bir anahtarla kapalıdır:** `RestoreModel.movesRealItems`. Test hesabındaki doğrulamalar bitmeden açılmaz.
 - Motorun her sonucu `RestorePresentation.swift` içinde ayrı bir metne sahiptir; yeni bir sonuç metin yazılmadan derlenmez.
+- Ad çakışmasında iki öğe de Finder ve Quick Look ile incelenebilir. Her açılıştan önce öğe ve diski yeniden doğrulanır (`ItemAccess`); karar verilince erişim kapanır.
 - Klasör yeniden seçildiğinde yalnız özgün klasör kabul edilir. Yeniden oluşturulmuş klasör her öğe için ayrıca sorulur.
 - İşlem sürerken çıkılırsa kullanıcıya sorulur. "Durdur ve çık", taşınmakta olan öğe ve kaydı tamamlanana kadar bekler.

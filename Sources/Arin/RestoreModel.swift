@@ -219,7 +219,7 @@ final class RestoreModel: ObservableObject {
             stage = .conflict
             if case let .conflict(conflict) = asked.kind {
                 Task {
-                    let found = await conflict.readExisting()
+                    let found = await conflict.readExisting(volumes: restorer.volumes)
                     if question?.id == asked.id { existing = found }
                 }
             }
@@ -242,6 +242,26 @@ final class RestoreModel: ObservableObject {
         question = nil
         isStopping = false
         stage = .result
+    }
+
+    // MARK: Looking
+
+    /// The two items of a name conflict.
+    enum Side { case existing, trashed }
+
+    /// Verified access to one item of the open conflict, for Finder or Quick Look. Only
+    /// reads; the restore goes on waiting. Close it when it is not shown any more.
+    /// - Throws: `ItemAccess.Refusal`.
+    func look(at side: Side, for purpose: ItemAccess.Purpose) async throws -> ItemAccess {
+        guard case let .conflict(conflict) = question?.kind else { throw ItemAccess.Refusal.missing }
+        let target: ItemTarget
+        switch side {
+        case .existing:
+            guard let existing else { throw ItemAccess.Refusal.unreadable }
+            target = existing.target
+        case .trashed: target = ItemTarget(conflict.record.item, at: conflict.record.trashed)
+        }
+        return try await ItemAccess.open(target, for: purpose, scopes: scopes, access: access, volumes: restorer.volumes)
     }
 
     // MARK: Answers
